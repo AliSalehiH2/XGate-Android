@@ -15,7 +15,7 @@ class XGateLargeWidgetProvider : AppWidgetProvider() {
     }
 
     override fun onReceive(context: Context, intent: Intent) {
-        if (XGateWidgetUpdater.handleAction(context, intent.action)) {
+        if (XGateWidgetUpdater.handleAction(context, intent)) {
             return
         }
         super.onReceive(context, intent)

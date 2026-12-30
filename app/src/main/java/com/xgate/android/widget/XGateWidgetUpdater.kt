@@ -22,6 +22,7 @@ object XGateWidgetUpdater {
     const val ACTION_TOGGLE_MODE = "com.xgate.android.widget.ACTION_TOGGLE_MODE"
     const val ACTION_NEXT_NODE = "com.xgate.android.widget.ACTION_NEXT_NODE"
     const val EXTRA_AUTO_CONNECT = "com.xgate.android.EXTRA_AUTO_CONNECT"
+    const val EXTRA_WIDGET_TOKEN = "com.xgate.android.EXTRA_WIDGET_TOKEN"
 
     private const val COLOR_TEXT_PRIMARY = 0xFFF4F5F7.toInt()
     private const val COLOR_TEXT_SECONDARY = 0xFF9CA3B0.toInt()
@@ -53,9 +54,21 @@ object XGateWidgetUpdater {
         }
     }
 
-    fun handleAction(context: Context, action: String?): Boolean {
+    fun handleAction(context: Context, intent: Intent): Boolean {
+        val action = intent.action
+        if (action !in setOf(ACTION_TOGGLE_VPN, ACTION_TOGGLE_MODE, ACTION_NEXT_NODE)) {
+            return false
+        }
         val appContext = context.applicationContext
         val prefs = (appContext as? XGateApplication)?.prefs ?: PrefsStore(appContext)
+        // Verify private per-install SecureRandom token so third-party apps cannot spoof exported AppWidgetProvider broadcasts
+        val suppliedToken = intent.getStringExtra(EXTRA_WIDGET_TOKEN) ?: ""
+        val expectedToken = prefs.widgetActionToken
+        if (suppliedToken.length != expectedToken.length ||
+            !java.security.MessageDigest.isEqual(suppliedToken.toByteArray(), expectedToken.toByteArray())
+        ) {
+            return true // Swallow unauthorized external broadcast silently
+        }
         val telemetry = XGateVpnService.telemetry.value
 
         return when (action) {
@@ -351,7 +364,11 @@ object XGateWidgetUpdater {
         requestCode: Int,
         target: Class<*>
     ): PendingIntent {
-        val intent = Intent(context, target).apply { this.action = action }
+        val prefs = (context.applicationContext as? XGateApplication)?.prefs ?: PrefsStore(context.applicationContext)
+        val intent = Intent(context, target).apply {
+            this.action = action
+            putExtra(EXTRA_WIDGET_TOKEN, prefs.widgetActionToken)
+        }
         return PendingIntent.getBroadcast(
             context,
             requestCode,

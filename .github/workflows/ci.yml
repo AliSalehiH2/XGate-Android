@@ -1,0 +1,49 @@
+name: Security & Policy Checks
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  sast-and-policy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout (full history for Gitleaks)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup .NET (for Microsoft DevSkim)
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Install & run Microsoft DevSkim security linter
+        run: |
+          dotnet tool install --global Microsoft.CST.DevSkim.CLI
+          export PATH="$HOME/.dotnet/tools:$PATH"
+          devskim analyze -I app/src/main/java -s Critical,Important,Moderate -f text -E
+
+      - name: Verify Android Play-Safe Manifest & TLS security invariants
+        run: |
+          python3 - <<'PY'
+          import pathlib, re
+          src = pathlib.Path("app/src/main")
+          manifest = re.sub(r"<!--.*?-->", "", (src / "AndroidManifest.xml").read_text(encoding="utf-8"), flags=re.S)
+          assert 'android:usesCleartextTraffic="false"' in manifest
+          assert 'android:allowBackup="false"' in manifest
+          for banned in ("REQUEST_INSTALL_PACKAGES", "QUERY_ALL_PACKAGES", "RECEIVE_BOOT_COMPLETED", "ACTION_TOGGLE_VPN"):
+              assert banned not in manifest, f"Forbidden manifest entry: {banned}"
+          for kt in src.rglob("*.kt"):
+              txt = kt.read_text(encoding="utf-8")
+              for bad in ("X509TrustManager", "HostnameVerifier", "TrustAll"):
+                  assert bad not in txt, f"Forbidden TLS bypass {bad} in {kt}"
+          print("Android Play-Safe & TLS invariants: PASS")
+          PY
+
+      - name: Run Gitleaks secret scanner
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

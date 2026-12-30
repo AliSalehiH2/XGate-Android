@@ -32,6 +32,7 @@ data class ServerNode(
     val flow: String = "",
     val alterId: Int = 0,
     val ssMethod: String = "",
+    val ssPlugin: String = "",
     val network: String = "tcp",
     val security: String = "none",
     val sni: String = "",
@@ -44,6 +45,8 @@ data class ServerNode(
     val wsPath: String = "/",
     val grpcServiceName: String = "",
     val allowInsecure: Boolean = false,
+    val pinnedPeerCertSha256: String = "",
+    val verifyPeerCertByName: String = "",
     val latencyMs: Int? = null
 ) {
     val protocolBadge: String

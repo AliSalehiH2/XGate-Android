@@ -207,6 +207,9 @@ object XrayConfigBuilder {
             }
 
             ProxyProtocol.SHADOWSOCKS -> {
+                require(node.ssPlugin.isBlank()) {
+                    "Shadowsocks SIP003 plugin ('${node.ssPlugin}') is not supported by Xray-core's built-in Shadowsocks outbound."
+                }
                 ob.put("protocol", "shadowsocks")
                 ob.put("settings", JSONObject().apply {
                     put("servers", JSONArray().apply {
@@ -279,14 +282,23 @@ object XrayConfigBuilder {
                 put("spiderX", node.realitySpiderX.ifBlank { "/" })
             })
         } else if (sec == "tls") {
+            // NOTE: Xray-core 26.x removed legacy "allowInsecure": true.
+            // Enforce strict TLS by default and support Xray 26+ pinnedPeerCertSha256 (pcs) / verifyPeerCertByName (vcn).
             ss.put("tlsSettings", JSONObject().apply {
                 put("serverName", node.sni.ifBlank { node.host })
                 put("fingerprint", node.fingerprint.ifBlank { "chrome" })
-                put("allowInsecure", node.allowInsecure)
+                if (node.pinnedPeerCertSha256.isNotBlank()) {
+                    put("pinnedPeerCertSha256", node.pinnedPeerCertSha256)
+                }
+                if (node.verifyPeerCertByName.isNotBlank()) {
+                    put("verifyPeerCertByName", node.verifyPeerCertByName)
+                }
                 if (node.alpn.isNotBlank()) {
                     val alpnArr = JSONArray()
                     node.alpn.split(',').map { it.trim() }.filter { it.isNotEmpty() }.forEach { alpnArr.put(it) }
                     put("alpn", alpnArr)
+                } else if (net == "ws" || net == "httpupgrade") {
+                    put("alpn", JSONArray().apply { put("http/1.1") })
                 }
             })
         }
@@ -298,6 +310,12 @@ object XrayConfigBuilder {
                     if (node.wsHost.isNotBlank()) {
                         put("headers", JSONObject().apply { put("Host", node.wsHost) })
                     }
+                })
+            }
+            "httpupgrade" -> {
+                ss.put("httpupgradeSettings", JSONObject().apply {
+                    put("path", node.wsPath.ifBlank { "/" })
+                    if (node.wsHost.isNotBlank()) put("host", node.wsHost)
                 })
             }
             "grpc" -> {

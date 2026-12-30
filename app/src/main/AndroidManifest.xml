@@ -35,6 +35,8 @@
     <application
         android:name=".XGateApplication"
         android:allowBackup="false"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:fullBackupContent="@xml/backup_rules"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:label="@string/app_name"
@@ -83,7 +85,6 @@
             android:label="XGate Quick Toggle">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
-                <action android:name="com.xgate.android.widget.ACTION_TOGGLE_VPN" />
             </intent-filter>
             <meta-data
                 android:name="android.appwidget.provider"
@@ -96,9 +97,6 @@
             android:label="XGate Dashboard">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
-                <action android:name="com.xgate.android.widget.ACTION_TOGGLE_VPN" />
-                <action android:name="com.xgate.android.widget.ACTION_TOGGLE_MODE" />
-                <action android:name="com.xgate.android.widget.ACTION_NEXT_NODE" />
             </intent-filter>
             <meta-data
                 android:name="android.appwidget.provider"

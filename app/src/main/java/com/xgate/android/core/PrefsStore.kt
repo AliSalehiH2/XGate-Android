@@ -17,10 +17,27 @@ class PrefsStore(context: Context) {
     private val sp = context.getSharedPreferences("xgate_prefs", Context.MODE_PRIVATE)
     private val gson = Gson()
 
+    private fun readSecret(key: String, default: String = ""): String {
+        val raw = sp.getString(key, null) ?: return default
+        if (raw.isEmpty()) return default
+        if (!SecurePrefsCipher.isEncrypted(raw)) {
+            // Transparently migrate legacy plaintext secret to Android Keystore AES-256-GCM
+            val enc = SecurePrefsCipher.encrypt(raw)
+            if (SecurePrefsCipher.isEncrypted(enc)) {
+                sp.edit().putString(key, enc).apply()
+            }
+            return raw
+        }
+        return SecurePrefsCipher.decrypt(raw).ifEmpty { default }
+    }
+
+    private fun writeSecret(key: String, value: String) {
+        sp.edit().putString(key, SecurePrefsCipher.encrypt(value)).apply()
+    }
+
     var subscriptionUrl: String
-        get() = sp.getString(KEY_SUB_URL, SubscriptionParser.DEFAULT_SUBSCRIPTION_URL)
-            ?: SubscriptionParser.DEFAULT_SUBSCRIPTION_URL
-        set(value) = sp.edit().putString(KEY_SUB_URL, value.trim()).apply()
+        get() = readSecret(KEY_SUB_URL, SubscriptionParser.DEFAULT_SUBSCRIPTION_URL)
+        set(value) = writeSecret(KEY_SUB_URL, value.trim())
 
     var selectedNodeId: String?
         get() = sp.getString(KEY_SELECTED_NODE_ID, null)
@@ -45,35 +62,50 @@ class PrefsStore(context: Context) {
         get() = sp.getString(KEY_GEO_VERSION, "") ?: ""
         set(value) = sp.edit().putString(KEY_GEO_VERSION, value).apply()
 
+    var widgetActionToken: String
+        get() {
+            val existing = readSecret(KEY_WIDGET_TOKEN)
+            if (existing.length >= 32) return existing
+            val bytes = ByteArray(16)
+            java.security.SecureRandom().nextBytes(bytes)
+            val fresh = bytes.joinToString("") { "%02x".format(it) }
+            writeSecret(KEY_WIDGET_TOKEN, fresh)
+            return fresh
+        }
+        set(value) = writeSecret(KEY_WIDGET_TOKEN, value)
+
     var excludedPackages: Set<String>
         get() = sp.getStringSet(KEY_EXCLUDED_PKGS, emptySet())?.toSet() ?: emptySet()
         set(value) = sp.edit().putStringSet(KEY_EXCLUDED_PKGS, value.toSet()).apply()
 
     fun saveSubscription(info: SubscriptionInfo) {
-        sp.edit().putString(KEY_SUB_INFO_JSON, gson.toJson(info)).apply()
+        writeSecret(KEY_SUB_INFO_JSON, gson.toJson(info))
     }
 
     fun loadSubscription(): SubscriptionInfo? {
-        val json = sp.getString(KEY_SUB_INFO_JSON, null) ?: return null
+        val json = readSecret(KEY_SUB_INFO_JSON)
+        if (json.isBlank()) return null
         return runCatching { gson.fromJson(json, SubscriptionInfo::class.java) }.getOrNull()
     }
 
     fun saveExtraSubscriptions(list: List<SubscriptionInfo>) {
-        sp.edit().putString(KEY_EXTRA_SUBS_JSON, gson.toJson(list)).apply()
+        writeSecret(KEY_EXTRA_SUBS_JSON, gson.toJson(list))
     }
 
     fun loadExtraSubscriptions(): List<SubscriptionInfo> {
-        val json = sp.getString(KEY_EXTRA_SUBS_JSON, null) ?: return emptyList()
+        val json = readSecret(KEY_EXTRA_SUBS_JSON)
+        if (json.isBlank()) return emptyList()
         val type = object : TypeToken<List<SubscriptionInfo>>() {}.type
         return runCatching { gson.fromJson<List<SubscriptionInfo>>(json, type) }.getOrNull() ?: emptyList()
     }
 
     fun saveCustomNodes(list: List<ServerNode>) {
-        sp.edit().putString(KEY_CUSTOM_NODES_JSON, gson.toJson(list)).apply()
+        writeSecret(KEY_CUSTOM_NODES_JSON, gson.toJson(list))
     }
 
     fun loadCustomNodes(): List<ServerNode> {
-        val json = sp.getString(KEY_CUSTOM_NODES_JSON, null) ?: return emptyList()
+        val json = readSecret(KEY_CUSTOM_NODES_JSON)
+        if (json.isBlank()) return emptyList()
         val type = object : TypeToken<List<ServerNode>>() {}.type
         return runCatching { gson.fromJson<List<ServerNode>>(json, type) }.getOrNull() ?: emptyList()
     }
@@ -123,6 +155,7 @@ class PrefsStore(context: Context) {
         private const val KEY_MTU = "vpn_mtu"
         private const val KEY_GEO_VERSION = "geo_version"
         private const val KEY_EXCLUDED_PKGS = "excluded_pkgs"
+        private const val KEY_WIDGET_TOKEN = "widget_action_token"
 
         const val BUNDLED_GEO_VERSION = "chocolate4u-20261229"
 

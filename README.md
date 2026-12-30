@@ -1,5 +1,6 @@
 # XGate Android
 
+[![Security CI](https://github.com/AliSalehiH2/XGate-Android/actions/workflows/ci.yml/badge.svg)](https://github.com/AliSalehiH2/XGate-Android/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/AliSalehiH2/XGate-Android?color=10A86E)](https://github.com/AliSalehiH2/XGate-Android/releases/latest)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Play Protect](https://img.shields.io/badge/Play%20Protect-Clean%20(v1.6.1%2B)-10A86E)](https://github.com/AliSalehiH2/XGate-Android/releases/latest)
@@ -21,10 +22,13 @@ Play-Safe Kotlin + Jetpack Compose Android VPN client built on **Xray-core (`lib
 
 ## Features
 - **Play-Safe Minimal Permissions:** Only `INTERNET`, `ACCESS_NETWORK_STATE`, `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_SPECIAL_USE`, and `POST_NOTIFICATIONS` (+ standard AndroidX `DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION`).
+- **IPv6 Leak Protection:** Captures `::/0` into the VPN TUN alongside `0.0.0.0/0` so dual-stack 4G/5G/Wi-Fi IPv6 traffic never bypasses the tunnel.
+- **Android Keystore AES-256-GCM Storage:** Subscription URLs, UUIDs, and Shadowsocks keys are encrypted at rest via `AndroidKeyStore` (zero extra dependencies, seamless migration from legacy prefs).
+- **Hardened Widget Broadcasts:** Exported AppWidget receivers remove custom actions from `<intent-filter>` and verify a private per-install `SecureRandom` token in constant time so third-party apps cannot toggle or tamper with the VPN.
 - **Browser-Only Update Checker:** Queries GitHub Releases over standard HTTPS (`OkHttp` with system CA roots) and opens the release page in the user's browser via `Intent.ACTION_VIEW` — never downloads or installs APKs inside the app.
 - **Smart Iran Bypass:** Bundled `Chocolate4U/Iran-v2ray-rules` geo databases, IP-based `geoip:ir` bypass, anti-sinkhole `expectIPs` with DoH fallback (`1.1.1.1` / `8.8.8.8`), and QUIC (`UDP:443`) blocking.
-- **Battery-Smart Self-Healing:** Pauses stats/widgets when screen is off and skips redundant probes while traffic flows.
-- **Protocols:** `VLESS` (Reality/TLS/WS/gRPC/XHTTP), `Shadowsocks` (incl. `2022-blake3-*`), `Trojan`, and `VMess`.
+- **Battery-Smart Self-Healing:** Pauses stats/widgets when screen is off, skips redundant probes while traffic flows, and guards node reloads with a coroutine `Mutex`.
+- **Protocols:** `VLESS` (Reality/TLS/`ws`/`httpupgrade`/`grpc`/`xhttp`, Xray 26+ `pcs`/`vcn`), `Shadowsocks` (incl. `2022-blake3-*`), `Trojan`, and `VMess` — strict port validation (`1..65535`) and `https://`-only subscription links by default.
 - **UI:** Matte obsidian Compose UI with `0.5.dp` OLED hairlines, horizontal Iran tricolour bezel, horizontal Lion & Sun flag badge, and GPU `graphicsLayer` Persian Shamsa astrolabe + Lion & Sun connecting reveal.
 - **Extras:** Home screen widgets (`2×1` & `4×2`), Quick Settings tile, curated Iranian app split-tunneling (`<queries>`).
 

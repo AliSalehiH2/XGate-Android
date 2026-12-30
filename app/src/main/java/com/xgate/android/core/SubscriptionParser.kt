@@ -27,15 +27,18 @@ object SubscriptionParser {
             .build()
     }
 
-    fun fetchAndParse(url: String): SubscriptionInfo {
+    fun fetchAndParse(url: String, allowInsecureHttp: Boolean = false): SubscriptionInfo {
         val trimmed = url.trim()
         require(trimmed.startsWith("http://", true) || trimmed.startsWith("https://", true)) {
-            "Enter a valid http:// or https:// subscription link."
+            "Enter a valid https:// subscription link."
+        }
+        require(allowInsecureHttp || trimmed.startsWith("https://", true)) {
+            "Plain http:// subscription links are blocked to prevent hijacking on untrusted networks. Use https://."
         }
 
         val req = Request.Builder()
             .url(trimmed)
-            .header("User-Agent", "XGate-Android/1.5")
+            .header("User-Agent", "XGate-Android/1.6.3")
             .get()
             .build()
 
@@ -116,10 +119,35 @@ object SubscriptionParser {
         }
     }
 
+    private fun isValidPort(port: Int): Boolean = port in 1..65535
+
+    private fun extractExplicitPort(rawUri: String): Int? {
+        val schemeEnd = rawUri.indexOf("://")
+        if (schemeEnd < 0) return null
+        val rest = rawUri.substring(schemeEnd + 3)
+        val end = rest.indexOfAny(charArrayOf('/', '?', '#'))
+        val authority = if (end >= 0) rest.substring(0, end) else rest
+        val at = authority.lastIndexOf('@')
+        val hostPort = if (at >= 0) authority.substring(at + 1) else authority
+        if (hostPort.startsWith("[")) {
+            val close = hostPort.indexOf(']')
+            if (close < 0) return null
+            val after = hostPort.substring(close + 1)
+            if (after.isEmpty()) return null
+            if (!after.startsWith(":")) return -1
+            return after.substring(1).toIntOrNull() ?: -1
+        }
+        val colon = hostPort.lastIndexOf(':')
+        if (colon < 0) return null
+        return hostPort.substring(colon + 1).toIntOrNull() ?: -1
+    }
+
     private fun parseVless(raw: String): ServerNode? {
         val uri = runCatching { URI(raw) }.getOrNull() ?: return null
-        val host = uri.host ?: return null
-        val port = if (uri.port > 0) uri.port else 443
+        val host = uri.host?.takeIf { it.isNotBlank() } ?: return null
+        val explicitPort = extractExplicitPort(raw)
+        val port = explicitPort ?: if (uri.port > 0) uri.port else 443
+        if (!isValidPort(port)) return null
         val q = parseQuery(uri.rawQuery)
         val remark = unescape(uri.rawFragment).ifBlank { "$host:$port" }
         val userInfo = unescape(uri.rawUserInfo)
@@ -145,7 +173,9 @@ object SubscriptionParser {
             wsHost = q["host"] ?: "",
             wsPath = q["path"] ?: "/",
             grpcServiceName = q["serviceName"] ?: "",
-            allowInsecure = (q["allowInsecure"] ?: "") in setOf("1", "true")
+            allowInsecure = (q["allowInsecure"] ?: "") in setOf("1", "true"),
+            pinnedPeerCertSha256 = q["pcs"] ?: "",
+            verifyPeerCertByName = q["vcn"] ?: ""
         )
     }
 
@@ -187,6 +217,7 @@ object SubscriptionParser {
         val password = methodAndPass.substring(firstColon + 1)
 
         val (host, port) = splitHostPort(hostPort) ?: return null
+        if (host.isBlank() || !isValidPort(port)) return null
         val q = parseQuery(queryStr)
 
         return ServerNode(
@@ -197,6 +228,7 @@ object SubscriptionParser {
             port = port,
             rawUri = raw,
             ssMethod = method,
+            ssPlugin = q["plugin"] ?: "",
             uuidOrPassword = password,
             network = (q["type"] ?: "tcp").lowercase(),
             security = (q["security"] ?: "none").lowercase(),
@@ -207,8 +239,10 @@ object SubscriptionParser {
 
     private fun parseTrojan(raw: String): ServerNode? {
         val uri = runCatching { URI(raw) }.getOrNull() ?: return null
-        val host = uri.host ?: return null
-        val port = if (uri.port > 0) uri.port else 443
+        val host = uri.host?.takeIf { it.isNotBlank() } ?: return null
+        val explicitPort = extractExplicitPort(raw)
+        val port = explicitPort ?: if (uri.port > 0) uri.port else 443
+        if (!isValidPort(port)) return null
         val q = parseQuery(uri.rawQuery)
         val remark = unescape(uri.rawFragment).ifBlank { "$host:$port" }
 
@@ -228,7 +262,9 @@ object SubscriptionParser {
             wsHost = q["host"] ?: "",
             wsPath = q["path"] ?: "/",
             grpcServiceName = q["serviceName"] ?: "",
-            allowInsecure = (q["allowInsecure"] ?: "") in setOf("1", "true")
+            allowInsecure = (q["allowInsecure"] ?: "") in setOf("1", "true"),
+            pinnedPeerCertSha256 = q["pcs"] ?: "",
+            verifyPeerCertByName = q["vcn"] ?: ""
         )
     }
 
@@ -239,7 +275,8 @@ object SubscriptionParser {
             val r = JSONObject(jsonStr)
             val host = r.optString("add", "")
             if (host.isBlank()) return@runCatching null
-            val port = r.opt("port")?.toString()?.toIntOrNull() ?: 443
+            val port = r.opt("port")?.toString()?.toIntOrNull() ?: return@runCatching null
+            if (!isValidPort(port)) return@runCatching null
             val aid = r.opt("aid")?.toString()?.toIntOrNull() ?: 0
             ServerNode(
                 id = stableId(raw),

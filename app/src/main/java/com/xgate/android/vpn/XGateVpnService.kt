@@ -19,6 +19,7 @@ import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.os.PowerManager
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import com.xgate.android.MainActivity
 import com.xgate.android.R
 import com.xgate.android.XGateApplication
@@ -42,19 +43,21 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import libv2ray.CoreCallbackHandler
 import libv2ray.CoreController
 import libv2ray.Libv2ray
 import java.io.File
 import java.net.InetSocketAddress
 import java.net.Socket
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
+import java.time.LocalTime
+import java.time.format.DateTimeFormatter
 
 class XGateVpnService : VpnService() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val reloadMutex = Mutex()
     private lateinit var prefs: PrefsStore
 
     private var vpnInterface: ParcelFileDescriptor? = null
@@ -131,7 +134,7 @@ class XGateVpnService : VpnService() {
             addAction(Intent.ACTION_USER_PRESENT)
         }
         runCatching {
-            registerReceiver(rx, filter)
+            ContextCompat.registerReceiver(this, rx, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
             screenReceiver = rx
         }
     }
@@ -209,6 +212,9 @@ class XGateVpnService : VpnService() {
                 .setMtu(mtu)
                 .addAddress("10.10.14.1", 30)
                 .addRoute("0.0.0.0", 0)
+                // Capture IPv6 default route too so dual-stack mobile/Wi-Fi IPv6 traffic cannot leak outside TUN!
+                .addAddress("fdfe:dcba:9876::1", 126)
+                .addRoute("::", 0)
                 .addDnsServer("1.1.1.1")
                 .addDnsServer("8.8.8.8")
                 .setBlocking(false)
@@ -321,6 +327,7 @@ class XGateVpnService : VpnService() {
         appendLine("tunnel:")
         appendLine("  mtu: $mtu")
         appendLine("  ipv4: 10.10.14.1")
+        appendLine("  ipv6: 'fdfe:dcba:9876::1'")
         appendLine("socks5:")
         appendLine("  port: $socksPort")
         appendLine("  address: 127.0.0.1")
@@ -533,9 +540,9 @@ class XGateVpnService : VpnService() {
         hotReloadActiveNode(target)
     }
 
-    private suspend fun hotReloadActiveNode(node: ServerNode) {
-        if (isStopping) return
-        val tun = vpnInterface ?: return
+    private suspend fun hotReloadActiveNode(node: ServerNode) = reloadMutex.withLock {
+        if (isStopping) return@withLock
+        val tun = vpnInterface ?: return@withLock
         runCatching { TProxyService.TProxyStopService() }
         runCatching { coreController?.stopLoop() }
         delay(200)
@@ -581,13 +588,7 @@ class XGateVpnService : VpnService() {
     }
 
     private fun stopCoreAndTunnelOnly() {
-        runCatching {
-            if (TProxyService.TProxyIsRunning()) {
-                TProxyService.TProxyStopService()
-            } else {
-                TProxyService.TProxyStopService()
-            }
-        }
+        runCatching { TProxyService.TProxyStopService() }
         runCatching { coreController?.stopLoop() }
         coreController = null
         runCatching { vpnInterface?.close() }
@@ -719,10 +720,10 @@ class XGateVpnService : VpnService() {
             isUiForeground = foreground
         }
 
-        private val timeFmt = SimpleDateFormat("HH:mm:ss", Locale.US)
+        private val timeFmt: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm:ss")
 
         fun appendLog(msg: String) {
-            val line = "[${timeFmt.format(Date())}] $msg"
+            val line = "[${LocalTime.now().format(timeFmt)}] $msg"
             val updated = (_telemetry.value.logs + line).takeLast(150)
             _telemetry.value = _telemetry.value.copy(logs = updated)
         }

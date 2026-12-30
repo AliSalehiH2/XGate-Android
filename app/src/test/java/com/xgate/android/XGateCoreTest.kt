@@ -9,14 +9,46 @@ import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
+import java.util.Base64
 
 class XGateCoreTest {
 
     @Test
     fun defaultSubscriptionUrlIsClean() {
         assertEquals("", SubscriptionParser.DEFAULT_SUBSCRIPTION_URL)
+    }
+
+    @Test
+    fun plainHttpSubscriptionIsBlockedByDefault() {
+        var threw = false
+        try {
+            SubscriptionParser.fetchAndParse("http://example.com/sub/demo")
+        } catch (_: IllegalArgumentException) {
+            threw = true
+        }
+        assertTrue("Plain http:// subscription URL must be rejected by default", threw)
+    }
+
+    @Test
+    fun rejectsInvalidPortsAcrossAllProtocols() {
+        assertNull(SubscriptionParser.tryParseUri("vless://00000000-0000-0000-0000-000000000000@example.com:0?security=tls#bad"))
+        assertNull(SubscriptionParser.tryParseUri("vless://00000000-0000-0000-0000-000000000000@example.com:70000?security=tls#bad"))
+        assertNull(SubscriptionParser.tryParseUri("trojan://secret@example.com:0#bad"))
+        assertNull(SubscriptionParser.tryParseUri("trojan://secret@example.com:65536#bad"))
+
+        val ssUser = Base64.getEncoder().encodeToString("2022-blake3-aes-128-gcm:AAAAAAAAAAAAAAAAAAAAAA==:BBBBBBBBBBBBBBBBBBBBBB==".toByteArray())
+        assertNull(SubscriptionParser.tryParseUri("ss://$ssUser@198.51.100.1:0#bad"))
+        assertNull(SubscriptionParser.tryParseUri("ss://$ssUser@198.51.100.1:65536#bad"))
+        assertNull(SubscriptionParser.tryParseUri("ss://$ssUser@198.51.100.1:-5#bad"))
+
+        val badVmess = Base64.getEncoder().encodeToString(
+            """{"v":"2","ps":"bad","add":"198.51.100.1","port":"70000","id":"00000000-0000-0000-0000-000000000000"}""".toByteArray()
+        )
+        assertNull(SubscriptionParser.tryParseUri("vmess://$badVmess"))
     }
 
     @Test
@@ -44,6 +76,36 @@ class XGateCoreTest {
     }
 
     @Test
+    fun httpUpgradeAndXray26TlsPinningAndPluginRejection() {
+        val huNode = SubscriptionParser.tryParseUri(
+            "vless://00000000-0000-0000-0000-000000000000@198.51.100.2:443?type=httpupgrade&security=tls&sni=cdn.example.com&host=app.example.com&path=%2Fupgrade&allowInsecure=1&pcs=abcdef&vcn=cdn.example.com#HU-Node"
+        )
+        assertNotNull(huNode)
+        val cfg = JSONObject(XrayConfigBuilder.buildJson(huNode!!, VpnRouteMode.GLOBAL))
+        val ss = cfg.getJSONArray("outbounds").getJSONObject(0).getJSONObject("streamSettings")
+        val tls = ss.getJSONObject("tlsSettings")
+        assertFalse("Must never emit deprecated allowInsecure", tls.has("allowInsecure"))
+        assertEquals("abcdef", tls.getString("pinnedPeerCertSha256"))
+        assertEquals("cdn.example.com", tls.getString("verifyPeerCertByName"))
+        assertEquals("http/1.1", tls.getJSONArray("alpn").getString(0))
+        val hu = ss.getJSONObject("httpupgradeSettings")
+        assertEquals("/upgrade", hu.getString("path"))
+        assertEquals("app.example.com", hu.getString("host"))
+
+        val ssUser = Base64.getEncoder().encodeToString("aes-128-gcm:secret".toByteArray())
+        val pluginNode = SubscriptionParser.tryParseUri("ss://$ssUser@198.51.100.1:2053/?plugin=v2ray-plugin%3Btls#Plugin")
+        assertNotNull(pluginNode)
+        assertTrue(pluginNode!!.ssPlugin.contains("v2ray-plugin"))
+        var pluginRejected = false
+        try {
+            XrayConfigBuilder.buildJson(pluginNode, VpnRouteMode.GLOBAL)
+        } catch (_: IllegalArgumentException) {
+            pluginRejected = true
+        }
+        assertTrue("Unsupported Shadowsocks SIP003 plugin must fail explicitly", pluginRejected)
+    }
+
+    @Test
     fun buildsHardenedBypassIranAndGlobalConfigs() {
         val node = SubscriptionParser.tryParseUri(
             "ss://2022-blake3-aes-256-gcm:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA%3D:BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB%3D@203.0.113.20:2053#Sample-IR"
@@ -55,15 +117,13 @@ class XGateCoreTest {
         assertEquals("UseIPv4", obj.getJSONObject("dns").getString("queryStrategy"))
         assertEquals("IPIfNonMatch", obj.getJSONObject("routing").getString("domainStrategy"))
 
-        // Verify direct IR DNS tag + expectIPs sinkhole rejection + DoH fallback enabled for mobile carriers
         assertTrue(jsonBypass.contains("\"dns-ir\""))
         assertTrue(jsonBypass.contains("\"expectIPs\""))
         assertTrue(jsonBypass.contains("217.218.155.155"))
         val irDns = obj.getJSONObject("dns").getJSONArray("servers").getJSONObject(0)
         assertFalse("dns-ir must allow DoH fallback on mobile carriers", irDns.getBoolean("skipFallback"))
-        // Verify NO catch-all proxy rule in Bypass IR so IPIfNonMatch reaches geoip:ir!
         assertFalse(jsonBypass.contains("\"network\": \"tcp,udp\""))
-        // Verify NO blind geosite:category-ir routing rule (keeps censored Cloudflare sites on proxy)
+
         val rules = obj.getJSONObject("routing").getJSONArray("rules")
         var hasGeoSiteDirect = false
         var hasQuicBlock = false
@@ -79,7 +139,6 @@ class XGateCoreTest {
         assertFalse("BypassIran must not blindly bypass geosite:category-ir", hasGeoSiteDirect)
         assertTrue("QUIC UDP:443 must be blocked", hasQuicBlock)
 
-        // Verify Xray 26.1.2-compatible TCP keepalive sockopt (no unsupported tcpNoDelay or aggressive tcpUserTimeout)
         val sockopt = obj.getJSONArray("outbounds").getJSONObject(0)
             .getJSONObject("streamSettings").getJSONObject("sockopt")
         assertEquals(25, sockopt.getInt("tcpKeepAliveIdle"))
@@ -87,9 +146,36 @@ class XGateCoreTest {
         assertFalse(sockopt.has("tcpNoDelay"))
         assertFalse(sockopt.has("tcpUserTimeout"))
 
-        // Verify Global mode uses AsIs
         val jsonGlobal = XrayConfigBuilder.buildJson(node, VpnRouteMode.GLOBAL)
         assertEquals("AsIs", JSONObject(jsonGlobal).getJSONObject("routing").getString("domainStrategy"))
         assertTrue(PrefsStore.CURATED_IRAN_APPS.isNotEmpty())
+    }
+
+    @Test
+    fun sourceAndManifestSecurityInvariants() {
+        val mainDir = File("src/main")
+        if (!mainDir.exists()) return
+
+        // 1. Zero trust-all TLS bypasses anywhere in app/src/main
+        val ktFiles = mainDir.walkTopDown().filter { it.isFile && it.extension == "kt" }.toList()
+        assertTrue("Expected Kotlin source files", ktFiles.size >= 10)
+        for (f in ktFiles) {
+            val txt = f.readText()
+            assertFalse("X509TrustManager bypass forbidden in ${f.name}", txt.contains("X509TrustManager"))
+            assertFalse("HostnameVerifier bypass forbidden in ${f.name}", txt.contains("HostnameVerifier"))
+        }
+
+        // 2. Verify IPv6 TUN route exists in XGateVpnService (prevents dual-stack IPv6 leaks)
+        val vpnSrc = File("src/main/java/com/xgate/android/vpn/XGateVpnService.kt").readText()
+        assertTrue("VpnService must capture ::/0 IPv6 route", vpnSrc.contains("addRoute(\"::\", 0)"))
+
+        // 3. Play-Safe Manifest invariants (strip XML comments before checking permissions/actions)
+        val manifest = File("src/main/AndroidManifest.xml").readText()
+            .replace(Regex("<!--.*?-->", RegexOption.DOT_MATCHES_ALL), "")
+        assertTrue("usesCleartextTraffic must be false", manifest.contains("android:usesCleartextTraffic=\"false\""))
+        assertTrue("allowBackup must be false", manifest.contains("android:allowBackup=\"false\""))
+        assertFalse("REQUEST_INSTALL_PACKAGES forbidden", manifest.contains("REQUEST_INSTALL_PACKAGES"))
+        assertFalse("QUERY_ALL_PACKAGES forbidden", manifest.contains("QUERY_ALL_PACKAGES"))
+        assertFalse("Custom widget toggle action must not be in exported intent-filter", manifest.contains("ACTION_TOGGLE_VPN"))
     }
 }
