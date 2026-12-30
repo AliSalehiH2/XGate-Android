@@ -1,0 +1,22 @@
+# Gradle & Android Studio
+.gradle/
+.kotlin/
+.idea/
+build/
+app/build/
+dist/
+local.properties
+*.iml
+captures/
+.externalNativeBuild/
+.cxx/
+
+# Signing keys & secrets (NEVER commit!)
+*.jks
+*.keystore
+keystore.properties
+*.pem
+*.key
+
+# Large prebuilt native AARs (place in app/libs/ before building)
+app/libs/*.aar

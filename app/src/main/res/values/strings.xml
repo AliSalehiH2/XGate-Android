@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">XGate</string>
+    <string name="widget_compact_desc">1-tap compact VPN toggle with live status &amp; ping</string>
+    <string name="widget_large_desc">Full VPN dashboard with connect, mode switch, next node &amp; live speed</string>
+</resources>
