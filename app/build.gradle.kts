@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -22,7 +24,7 @@ android {
 
     signingConfigs {
         create("release") {
-            val ksProps = java.util.Properties().apply {
+            val ksProps = Properties().apply {
                 val f = file("${rootProject.projectDir}/keystore.properties")
                 if (f.exists()) f.inputStream().use { load(it) }
             }
