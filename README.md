@@ -9,6 +9,14 @@ Play-Safe Kotlin + Jetpack Compose Android VPN client built on **Xray-core (`lib
 > Windows companion app: **[XGate](https://github.com/AliSalehiH2/XGate)**  
 > **Global Open-Source Edition:** Contains no built-in servers or personal endpoints. Bring your own subscription link or node URI, and update checks use GitHub Releases directly over verified HTTPS.
 
+## Screenshots
+
+<p align="center">
+  <img src="docs/screenshots/android-showcase.png" alt="XGate Android Connecting and Connected Screens" width="760" />
+</p>
+
+*Screenshots use placeholder addresses (`0.0.0.0`).*
+
 ## Features
 - **Play-Safe Minimal Permissions:** Only `INTERNET`, `ACCESS_NETWORK_STATE`, `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_SPECIAL_USE`, and `POST_NOTIFICATIONS` (+ standard AndroidX `DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION`).
 - **Browser-Only Update Checker:** Queries GitHub Releases over standard HTTPS (`OkHttp` with system CA roots) and opens the release page in the user's browser via `Intent.ACTION_VIEW` — never downloads or installs APKs inside the app.
