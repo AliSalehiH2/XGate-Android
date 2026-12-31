@@ -206,7 +206,8 @@ class XGateVpnService : VpnService() {
 
             stopCoreAndTunnelOnly()
 
-            val mtu = prefs.mtu
+            val turbo = prefs.turboFastMode
+            val mtu = if (turbo) maxOf(prefs.mtu, 1420) else prefs.mtu
             val builder = Builder()
                 .setSession("XGate VPN")
                 .setMtu(mtu)
@@ -250,7 +251,8 @@ class XGateVpnService : VpnService() {
                 node = node,
                 routeMode = currentRouteMode,
                 socksPort = XrayConfigBuilder.LOCAL_SOCKS_PORT,
-                pretty = true
+                pretty = true,
+                turboFastMode = turbo
             )
 
             val controller = Libv2ray.newCoreController(callbackHandler)
@@ -260,7 +262,7 @@ class XGateVpnService : VpnService() {
             waitForSocksReady(XrayConfigBuilder.LOCAL_SOCKS_PORT)
 
             val hevYamlFile = File(filesDir, "hev-socks5-tunnel.yaml")
-            hevYamlFile.writeText(buildHevYaml(mtu, XrayConfigBuilder.LOCAL_SOCKS_PORT))
+            hevYamlFile.writeText(buildHevYaml(mtu, XrayConfigBuilder.LOCAL_SOCKS_PORT, turbo))
             val started = TProxyService.TProxyStartService(hevYamlFile.absolutePath, tun.fd)
             if (!started) {
                 throw IllegalStateException("Failed to start hev-socks5-tunnel packet bridge.")
@@ -323,7 +325,9 @@ class XGateVpnService : VpnService() {
         }
     }
 
-    private fun buildHevYaml(mtu: Int, socksPort: Int): String = buildString {
+    private fun buildHevYaml(mtu: Int, socksPort: Int, turboFastMode: Boolean = false): String = buildString {
+        val tcpBuf = if (turboFastMode) 131072 else 65536
+        val udpBuf = if (turboFastMode) 1048576 else 524288
         appendLine("tunnel:")
         appendLine("  mtu: $mtu")
         appendLine("  ipv4: 10.10.14.1")
@@ -333,8 +337,8 @@ class XGateVpnService : VpnService() {
         appendLine("  address: 127.0.0.1")
         appendLine("  udp: 'udp'")
         appendLine("misc:")
-        appendLine("  tcp-buffer-size: 65536")
-        appendLine("  udp-recv-buffer-size: 524288")
+        appendLine("  tcp-buffer-size: $tcpBuf")
+        appendLine("  udp-recv-buffer-size: $udpBuf")
         appendLine("  tcp-read-write-timeout: 180000")
         appendLine("  udp-read-write-timeout: 45000")
         appendLine("  log-level: error")
@@ -548,11 +552,14 @@ class XGateVpnService : VpnService() {
         delay(200)
 
         try {
+            val turbo = prefs.turboFastMode
+            val effectiveMtu = if (turbo) maxOf(prefs.mtu, 1420) else prefs.mtu
             val xrayConfig = XrayConfigBuilder.buildJson(
                 node = node,
                 routeMode = currentRouteMode,
                 socksPort = XrayConfigBuilder.LOCAL_SOCKS_PORT,
-                pretty = true
+                pretty = true,
+                turboFastMode = turbo
             )
             val controller = Libv2ray.newCoreController(callbackHandler)
             coreController = controller
@@ -560,7 +567,7 @@ class XGateVpnService : VpnService() {
             waitForSocksReady(XrayConfigBuilder.LOCAL_SOCKS_PORT)
 
             val hevYamlFile = File(filesDir, "hev-socks5-tunnel.yaml")
-            hevYamlFile.writeText(buildHevYaml(prefs.mtu, XrayConfigBuilder.LOCAL_SOCKS_PORT))
+            hevYamlFile.writeText(buildHevYaml(effectiveMtu, XrayConfigBuilder.LOCAL_SOCKS_PORT, turbo))
             TProxyService.TProxyStartService(hevYamlFile.absolutePath, tun.fd)
 
             val rtt = runCatching { controller.measureDelay("https://www.gstatic.com/generate_204").toInt() }.getOrNull()

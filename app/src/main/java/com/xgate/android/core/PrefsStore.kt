@@ -54,6 +54,14 @@ class PrefsStore(context: Context) {
         get() = sp.getBoolean(KEY_AUTO_FAILOVER, true)
         set(value) = sp.edit().putBoolean(KEY_AUTO_FAILOVER, value).apply()
 
+    var turboFastMode: Boolean
+        get() = sp.getBoolean(KEY_TURBO_FAST_MODE, false)
+        set(value) = sp.edit().putBoolean(KEY_TURBO_FAST_MODE, value).apply()
+
+    var appLanguage: String
+        get() = sp.getString(KEY_APP_LANGUAGE, "auto") ?: "auto"
+        set(value) = sp.edit().putString(KEY_APP_LANGUAGE, value.lowercase()).apply()
+
     var mtu: Int
         get() = sp.getInt(KEY_MTU, 1280).coerceIn(1280, 1500)
         set(value) = sp.edit().putInt(KEY_MTU, value.coerceIn(1280, 1500)).apply()
@@ -152,6 +160,8 @@ class PrefsStore(context: Context) {
         private const val KEY_SELECTED_NODE_ID = "selected_node_id"
         private const val KEY_ROUTE_MODE = "route_mode"
         private const val KEY_AUTO_FAILOVER = "auto_failover"
+        private const val KEY_TURBO_FAST_MODE = "turbo_fast_mode"
+        private const val KEY_APP_LANGUAGE = "app_language"
         private const val KEY_MTU = "vpn_mtu"
         private const val KEY_GEO_VERSION = "geo_version"
         private const val KEY_EXCLUDED_PKGS = "excluded_pkgs"

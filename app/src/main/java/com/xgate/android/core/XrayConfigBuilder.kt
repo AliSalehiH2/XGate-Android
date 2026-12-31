@@ -13,7 +13,8 @@ object XrayConfigBuilder {
         node: ServerNode,
         routeMode: VpnRouteMode,
         socksPort: Int = LOCAL_SOCKS_PORT,
-        pretty: Boolean = true
+        pretty: Boolean = true,
+        turboFastMode: Boolean = false
     ): String {
         val proxyOutbound = buildProxyOutbound(node)
         val directOutbound = JSONObject().apply {
@@ -75,14 +76,17 @@ object XrayConfigBuilder {
                 })
                 put("outboundTag", "proxy")
             })
-            // Block QUIC (UDP:443) so Chrome/Gemini/YouTube immediately use HTTP/2 over TCP inside tunnel
-            put(JSONObject().apply {
-                put("type", "field")
-                put("inboundTag", JSONArray().apply { put("socks-in") })
-                put("network", "udp")
-                put("port", 443)
-                put("outboundTag", "block")
-            })
+            // Block QUIC (UDP:443) by default so Chrome/Gemini/YouTube stay on reliable TCP inside tunnel;
+            // allow HTTP/3 QUIC when opt-in Turbo Fast Mode is enabled.
+            if (!turboFastMode) {
+                put(JSONObject().apply {
+                    put("type", "field")
+                    put("inboundTag", JSONArray().apply { put("socks-in") })
+                    put("network", "udp")
+                    put("port", 443)
+                    put("outboundTag", "block")
+                })
+            }
             put(JSONObject().apply {
                 put("type", "field")
                 put("ip", JSONArray().apply { put("geoip:private") })
@@ -303,19 +307,20 @@ object XrayConfigBuilder {
             })
         }
 
+        val effectiveHttpHost = resolveHttpHostHeader(node)
         when (net) {
             "ws" -> {
                 ss.put("wsSettings", JSONObject().apply {
                     put("path", node.wsPath.ifBlank { "/" })
-                    if (node.wsHost.isNotBlank()) {
-                        put("headers", JSONObject().apply { put("Host", node.wsHost) })
+                    if (effectiveHttpHost.isNotBlank()) {
+                        put("headers", JSONObject().apply { put("Host", effectiveHttpHost) })
                     }
                 })
             }
             "httpupgrade" -> {
                 ss.put("httpupgradeSettings", JSONObject().apply {
                     put("path", node.wsPath.ifBlank { "/" })
-                    if (node.wsHost.isNotBlank()) put("host", node.wsHost)
+                    if (effectiveHttpHost.isNotBlank()) put("host", effectiveHttpHost)
                 })
             }
             "grpc" -> {
@@ -326,11 +331,26 @@ object XrayConfigBuilder {
             "xhttp", "splithttp" -> {
                 ss.put("xhttpSettings", JSONObject().apply {
                     put("path", node.wsPath.ifBlank { "/" })
-                    if (node.wsHost.isNotBlank()) put("host", node.wsHost)
+                    if (effectiveHttpHost.isNotBlank()) put("host", effectiveHttpHost)
                 })
             }
         }
 
         return ss
+    }
+
+    private fun resolveHttpHostHeader(node: ServerNode): String {
+        if (node.wsHost.isNotBlank()) return node.wsHost
+        if (node.sni.isNotBlank() && !isIpLiteral(node.sni)) return node.sni
+        if (node.host.isNotBlank() && !isIpLiteral(node.host)) return node.host
+        return ""
+    }
+
+    private fun isIpLiteral(value: String): Boolean {
+        val v = value.trim().trim('[', ']')
+        if (v.isEmpty()) return false
+        if (v.contains(':')) return true
+        val parts = v.split('.')
+        return parts.size == 4 && parts.all { p -> p.toIntOrNull()?.let { it in 0..255 } == true }
     }
 }

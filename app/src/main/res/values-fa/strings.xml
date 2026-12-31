@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">XGate</string>
+    <string name="widget_compact_desc">کلید سریع اتصال VPN با وضعیت و پینگ زنده</string>
+    <string name="widget_large_desc">داشبورد کامل VPN با اتصال، تغییر حالت، سرور بعدی و سرعت زنده</string>
+</resources>

@@ -17,56 +17,105 @@ import java.util.concurrent.TimeUnit
 object SubscriptionParser {
 
     const val DEFAULT_SUBSCRIPTION_URL = ""
+    const val MAX_RESPONSE_BYTES = 5 * 1024 * 1024
+    const val MAX_NODES = 2_000
+    const val MAX_REDIRECTS = 5
 
     private val directClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
             .proxy(Proxy.NO_PROXY)
+            .followRedirects(false)
+            .followSslRedirects(false)
             .connectTimeout(12, TimeUnit.SECONDS)
             .readTimeout(18, TimeUnit.SECONDS)
             .writeTimeout(12, TimeUnit.SECONDS)
             .build()
     }
 
+    fun isSafeRedirect(fromUrl: String, toUrl: String, allowInsecureHttp: Boolean): Boolean {
+        val fromScheme = runCatching { URI(fromUrl).scheme?.lowercase() }.getOrNull() ?: return false
+        val toScheme = runCatching { URI(toUrl).scheme?.lowercase() }.getOrNull() ?: return false
+        if (toScheme != "http" && toScheme != "https") return false
+        if (!allowInsecureHttp && toScheme != "https") return false
+        if (fromScheme == "https" && toScheme == "http" && !allowInsecureHttp) return false
+        return true
+    }
+
     fun fetchAndParse(url: String, allowInsecureHttp: Boolean = false): SubscriptionInfo {
-        val trimmed = url.trim()
-        require(trimmed.startsWith("http://", true) || trimmed.startsWith("https://", true)) {
+        var currentUrl = url.trim()
+        require(currentUrl.startsWith("http://", true) || currentUrl.startsWith("https://", true)) {
             "Enter a valid https:// subscription link."
         }
-        require(allowInsecureHttp || trimmed.startsWith("https://", true)) {
+        require(allowInsecureHttp || currentUrl.startsWith("https://", true)) {
             "Plain http:// subscription links are blocked to prevent hijacking on untrusted networks. Use https://."
         }
 
-        val req = Request.Builder()
-            .url(trimmed)
-            .header("User-Agent", "XGate-Android/1.6.3")
-            .get()
-            .build()
+        for (hop in 0..MAX_REDIRECTS) {
+            val req = Request.Builder()
+                .url(currentUrl)
+                .header("User-Agent", "XGate-Android/1.6.4")
+                .get()
+                .build()
 
-        directClient.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) {
-                throw IllegalStateException("Subscription server returned HTTP ${resp.code}")
+            directClient.newCall(req).execute().use { resp ->
+                if (resp.code in 300..399) {
+                    val location = resp.header("Location")?.trim().orEmpty()
+                    if (location.isBlank() || hop == MAX_REDIRECTS) {
+                        throw IllegalStateException("Subscription server returned too many redirects.")
+                    }
+                    val resolved = URI(currentUrl).resolve(location).toString()
+                    if (!isSafeRedirect(currentUrl, resolved, allowInsecureHttp)) {
+                        throw IllegalStateException("Subscription redirect attempted an unsafe scheme downgrade.")
+                    }
+                    currentUrl = resolved
+                    return@use
+                }
+                if (!resp.isSuccessful) {
+                    throw IllegalStateException("Subscription server returned HTTP ${resp.code}")
+                }
+                val respBody = resp.body ?: throw IllegalStateException("Subscription server returned an empty response.")
+                val contentLength = respBody.contentLength()
+                if (contentLength > MAX_RESPONSE_BYTES) {
+                    throw IllegalStateException("Subscription response exceeded the 5 MB safety limit.")
+                }
+                val bytes = respBody.byteStream().use { input ->
+                    val out = java.io.ByteArrayOutputStream()
+                    val buf = ByteArray(16 * 1024)
+                    var total = 0
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n <= 0) break
+                        total += n
+                        if (total > MAX_RESPONSE_BYTES) {
+                            throw IllegalStateException("Subscription response exceeded the 5 MB safety limit.")
+                        }
+                        out.write(buf, 0, n)
+                    }
+                    out.toByteArray()
+                }
+                val body = String(bytes, StandardCharsets.UTF_8).trim()
+                val userInfoHeader = resp.headers("Subscription-Userinfo").joinToString(";")
+                val parsedMeta = parseUserInfo(userInfoHeader)
+                val rawExpire = parsedMeta["expire"] ?: 0L
+                val normalizedExpire = if (rawExpire > 10_000_000_000L) rawExpire / 1000L else rawExpire
+                val planTitle = parseProfileTitle(resp.header("profile-title"))
+                val nodes = parseSubscriptionText(body).take(MAX_NODES)
+                if (nodes.isEmpty()) {
+                    throw IllegalStateException("No supported VLESS, Shadowsocks, Trojan, or VMess nodes were found.")
+                }
+                return SubscriptionInfo(
+                    url = url.trim(),
+                    lastSyncedUnix = System.currentTimeMillis() / 1000L,
+                    uploadBytes = parsedMeta["upload"] ?: 0L,
+                    downloadBytes = parsedMeta["download"] ?: 0L,
+                    totalBytes = parsedMeta["total"] ?: 0L,
+                    expireUnix = normalizedExpire,
+                    nodes = nodes,
+                    planName = planTitle
+                )
             }
-            val body = resp.body?.string()?.trim().orEmpty()
-            val userInfoHeader = resp.headers("Subscription-Userinfo").joinToString(";")
-            val parsedMeta = parseUserInfo(userInfoHeader)
-            val rawExpire = parsedMeta["expire"] ?: 0L
-            val normalizedExpire = if (rawExpire > 10_000_000_000L) rawExpire / 1000L else rawExpire
-            val planTitle = parseProfileTitle(resp.header("profile-title"))
-            val nodes = parseSubscriptionText(body)
-            if (nodes.isEmpty()) {
-                throw IllegalStateException("No supported VLESS, Shadowsocks, Trojan, or VMess nodes were found.")
-            }
-            return SubscriptionInfo(
-                url = trimmed,
-                lastSyncedUnix = System.currentTimeMillis() / 1000L,
-                uploadBytes = parsedMeta["upload"] ?: 0L,
-                downloadBytes = parsedMeta["download"] ?: 0L,
-                totalBytes = parsedMeta["total"] ?: 0L,
-                expireUnix = normalizedExpire,
-                nodes = nodes,
-                planName = planTitle
-            )
         }
+        throw IllegalStateException("Subscription server returned too many redirects.")
     }
 
     private fun parseProfileTitle(raw: String?): String {

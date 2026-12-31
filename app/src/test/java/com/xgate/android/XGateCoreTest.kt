@@ -152,6 +152,55 @@ class XGateCoreTest {
     }
 
     @Test
+    fun cdnHostFallbackAndTurboModeAndRedirectSafety() {
+        // 1. Domain host fallback when wsHost is empty (ws + httpupgrade + xhttp)
+        val wsNoHost = SubscriptionParser.tryParseUri(
+            "vless://00000000-0000-0000-0000-000000000000@cdn.example.org:80?type=ws&security=none&path=%2Fstream#NoHost"
+        )!!
+        val wsJson = JSONObject(XrayConfigBuilder.buildJson(wsNoHost, VpnRouteMode.GLOBAL))
+        val wsHeader = wsJson.getJSONArray("outbounds").getJSONObject(0)
+            .getJSONObject("streamSettings").getJSONObject("wsSettings")
+            .getJSONObject("headers").getString("Host")
+        assertEquals("cdn.example.org", wsHeader)
+
+        // 2. Bare IP must NOT emit bogus Host header fallback
+        val wsIp = SubscriptionParser.tryParseUri(
+            "vless://00000000-0000-0000-0000-000000000000@198.51.100.42:80?type=ws&security=none&path=%2Fstream#IpOnly"
+        )!!
+        val wsIpSettings = JSONObject(XrayConfigBuilder.buildJson(wsIp, VpnRouteMode.GLOBAL))
+            .getJSONArray("outbounds").getJSONObject(0)
+            .getJSONObject("streamSettings").getJSONObject("wsSettings")
+        assertFalse(wsIpSettings.has("headers"))
+
+        // 3. Turbo Fast Mode allows QUIC UDP:443 instead of blocking it
+        val turboJson = JSONObject(XrayConfigBuilder.buildJson(wsNoHost, VpnRouteMode.GLOBAL, turboFastMode = true))
+        val turboRules = turboJson.getJSONObject("routing").getJSONArray("rules")
+        var hasQuicBlockInTurbo = false
+        for (i in 0 until turboRules.length()) {
+            val r = turboRules.getJSONObject(i)
+            if (r.optString("network") == "udp" && r.optInt("port") == 443 && r.optString("outboundTag") == "block") {
+                hasQuicBlockInTurbo = true
+            }
+        }
+        assertFalse("Turbo Fast Mode should allow QUIC UDP:443", hasQuicBlockInTurbo)
+
+        // 4. Redirect safety blocks HTTPS -> HTTP downgrade
+        assertFalse(SubscriptionParser.isSafeRedirect("https://a.example/sub", "http://b.example/sub", allowInsecureHttp = false))
+        assertFalse(SubscriptionParser.isSafeRedirect("https://a.example/sub", "ftp://b.example/sub", allowInsecureHttp = false))
+        assertTrue(SubscriptionParser.isSafeRedirect("https://a.example/sub", "https://b.example/sub", allowInsecureHttp = false))
+        assertEquals(5 * 1024 * 1024, SubscriptionParser.MAX_RESPONSE_BYTES)
+        assertEquals(2_000, SubscriptionParser.MAX_NODES)
+
+        // 5. Persian + English localization resolves cleanly
+        val fa = com.xgate.android.core.resolveUiStrings("fa")
+        assertTrue(fa.isPersian)
+        assertEquals("اتصال", fa.tabVpn)
+        val en = com.xgate.android.core.resolveUiStrings("en")
+        assertFalse(en.isPersian)
+        assertEquals("VPN", en.tabVpn)
+    }
+
+    @Test
     fun sourceAndManifestSecurityInvariants() {
         val mainDir = File("src/main")
         if (!mainDir.exists()) return

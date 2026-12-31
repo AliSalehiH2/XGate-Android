@@ -19,9 +19,9 @@ object ObsidianColors {
     val BgElevated = Color(0xFF181B22)
     val BgSelected = Color(0xFF1C2624)
 
-    // Subtle OLED hairline borders (0.5.dp at ~5% white avoids harsh 3px wireframe boxes on high-DPI phones)
-    val BorderSubtle = Color(0x0EFFFFFF)
-    val BorderHover = Color(0x1CFFFFFF)
+    // Borderless tonal OLED layers: virtually invisible hairline only where active state needs emphasis
+    val BorderSubtle = Color(0x00000000)
+    val BorderHover = Color(0x14FFFFFF)
     val BorderActive = Color(0x3D10A86E)
 
     val TextPrimary = Color(0xFFEEECE6)

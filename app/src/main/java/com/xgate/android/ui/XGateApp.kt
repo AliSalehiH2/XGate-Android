@@ -62,10 +62,12 @@ import com.xgate.android.BuildConfig
 import com.xgate.android.R
 import com.xgate.android.core.AvailableUpdate
 import com.xgate.android.core.LatencyTester
+import com.xgate.android.core.LocalStrings
 import com.xgate.android.core.MergedNodeEntry
 import com.xgate.android.core.PrefsStore
 import com.xgate.android.core.SafeUpdateChecker
 import com.xgate.android.core.SubscriptionParser
+import com.xgate.android.core.resolveUiStrings
 import com.xgate.android.model.AppPackageInfo
 import com.xgate.android.model.ServerNode
 import com.xgate.android.model.SubscriptionInfo
@@ -112,7 +114,12 @@ fun XGateApp(
     }
     var routeMode by remember { mutableStateOf(prefs.routeMode) }
     var autoFailover by remember { mutableStateOf(prefs.autoFailover) }
+    var turboFastMode by remember { mutableStateOf(prefs.turboFastMode) }
+    var pendingTurboConfirm by remember { mutableStateOf(false) }
+    var pendingInsecureNode by remember { mutableStateOf<ServerNode?>(null) }
     var mtu by remember { mutableStateOf(prefs.mtu) }
+    var appLanguage by remember { mutableStateOf(prefs.appLanguage) }
+    val strings = remember(appLanguage) { resolveUiStrings(appLanguage) }
     var excludedPkgs by remember { mutableStateOf(prefs.excludedPackages) }
 
     var isSyncing by remember { mutableStateOf(false) }
@@ -231,6 +238,7 @@ fun XGateApp(
         mergedNodes.firstOrNull { it.node.id == selectedNodeId }?.node ?: mergedNodes.firstOrNull()?.node
     }
 
+    CompositionLocalProvider(LocalStrings provides strings) {
     Scaffold(
         containerColor = ObsidianColors.BgCanvas,
         topBar = {
@@ -279,7 +287,7 @@ fun XGateApp(
                         )
                     }
                     Text(
-                        "Xray + Native TUN • Full-Cone UDP",
+                        strings.appSubtitle,
                         fontSize = 11.5.sp,
                         color = ObsidianColors.TextMuted
                     )
@@ -294,13 +302,19 @@ fun XGateApp(
                 tonalElevation = 0.dp
             ) {
                 XGateTab.entries.forEach { tab ->
+                    val tabLabel = when (tab) {
+                        XGateTab.VPN -> strings.tabVpn
+                        XGateTab.NODES -> strings.tabNodes
+                        XGateTab.APPS -> strings.tabApps
+                        XGateTab.LOGS -> strings.tabLogs
+                    }
                     NavigationBarItem(
                         selected = currentTab == tab,
                         onClick = { currentTab = tab },
-                        icon = { Icon(tab.icon, contentDescription = tab.label) },
+                        icon = { Icon(tab.icon, contentDescription = tabLabel) },
                         label = {
                             Text(
-                                tab.label,
+                                tabLabel,
                                 fontFamily = FontUi,
                                 fontSize = 11.sp,
                                 fontWeight = if (currentTab == tab) FontWeight.SemiBold else FontWeight.Normal
@@ -344,10 +358,18 @@ fun XGateApp(
                     lastError = telemetry.lastError ?: syncError,
                     routeMode = routeMode,
                     autoFailover = autoFailover,
+                    turboFastMode = turboFastMode,
                     onToggleConnect = {
                         when (telemetry.state) {
                             VpnState.CONNECTED, VpnState.CONNECTING, VpnState.RECONNECTING -> onDisconnectRequest()
-                            else -> onConnectRequest(selectedNode?.id)
+                            else -> {
+                                val target = selectedNode
+                                if (target != null && isPlaintextNode(target)) {
+                                    pendingInsecureNode = target
+                                } else {
+                                    onConnectRequest(target?.id)
+                                }
+                            }
                         }
                     },
                     onRouteModeChange = { mode ->
@@ -361,6 +383,17 @@ fun XGateApp(
                     onAutoFailoverChange = { enabled ->
                         autoFailover = enabled
                         prefs.autoFailover = enabled
+                    },
+                    onTurboFastModeChange = { enabled ->
+                        if (enabled && !turboFastMode) {
+                            pendingTurboConfirm = true
+                        } else {
+                            turboFastMode = enabled
+                            prefs.turboFastMode = enabled
+                            if (telemetry.state == VpnState.CONNECTED) {
+                                XGateVpnService.reloadActive(context, selectedNode?.id)
+                            }
+                        }
                     },
                     onGoToNodes = { currentTab = XGateTab.NODES }
                 )
@@ -570,6 +603,11 @@ fun XGateApp(
                         mtu = v
                         prefs.mtu = v
                     },
+                    appLanguage = appLanguage,
+                    onAppLanguageChange = { lang ->
+                        appLanguage = lang
+                        prefs.appLanguage = lang
+                    },
                     availableUpdate = availableUpdate,
                     isCheckingUpdate = isCheckingUpdate,
                     updateStatusNote = updateStatusNote,
@@ -587,6 +625,64 @@ fun XGateApp(
             }
         }
     }
+
+    if (pendingTurboConfirm) {
+        AlertDialog(
+            onDismissRequest = { pendingTurboConfirm = false },
+            containerColor = ObsidianColors.BgCard,
+            titleContentColor = ObsidianColors.TextPrimary,
+            textContentColor = ObsidianColors.TextSecondary,
+            title = { Text(strings.turboWarnTitle, fontWeight = FontWeight.SemiBold) },
+            text = { Text(strings.turboWarnBody) },
+            confirmButton = {
+                TextButton(onClick = {
+                    pendingTurboConfirm = false
+                    turboFastMode = true
+                    prefs.turboFastMode = true
+                    if (telemetry.state == VpnState.CONNECTED) {
+                        XGateVpnService.reloadActive(context, selectedNode?.id)
+                    }
+                }) {
+                    Text(strings.turboEnable, color = ObsidianColors.ChampagneGold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingTurboConfirm = false }) {
+                    Text(strings.turboStayStandard, color = ObsidianColors.TextSecondary)
+                }
+            }
+        )
+    }
+
+    pendingInsecureNode?.let { insecureNode ->
+        AlertDialog(
+            onDismissRequest = { pendingInsecureNode = null },
+            containerColor = ObsidianColors.BgCard,
+            titleContentColor = ObsidianColors.TextPrimary,
+            textContentColor = ObsidianColors.TextSecondary,
+            title = { Text(strings.unencryptedTitle, fontWeight = FontWeight.SemiBold) },
+            text = {
+                Text(
+                    "'${insecureNode.name}' uses no transport encryption (${insecureNode.protocolBadge} · security=${insecureNode.security.ifBlank { "none" }})."
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val targetId = insecureNode.id
+                    pendingInsecureNode = null
+                    onConnectRequest(targetId)
+                }) {
+                    Text(strings.unencryptedConnectAnyway, color = ObsidianColors.StatusAmber)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingInsecureNode = null }) {
+                    Text(strings.unencryptedCancel, color = ObsidianColors.TextSecondary)
+                }
+            }
+        )
+    }
+    }
 }
 
 @Composable
@@ -599,8 +695,7 @@ private fun StatusPill(state: VpnState, health: String) {
     }
     Surface(
         color = ObsidianColors.BgCard,
-        shape = RoundedCornerShape(999.dp),
-        border = BorderStroke(0.5.dp, ObsidianColors.BorderSubtle)
+        shape = RoundedCornerShape(999.dp)
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
@@ -613,8 +708,15 @@ private fun StatusPill(state: VpnState, health: String) {
                     .background(dotColor)
             )
             Spacer(Modifier.width(7.dp))
+            val s = LocalStrings.current
             Text(
-                health.uppercase(),
+                when (state) {
+                    VpnState.CONNECTED -> s.statusConnected
+                    VpnState.CONNECTING -> s.statusConnecting
+                    VpnState.RECONNECTING -> s.statusReconnecting
+                    VpnState.ERROR -> s.statusError
+                    VpnState.DISCONNECTED -> s.statusOff
+                },
                 fontFamily = FontMono,
                 fontSize = 11.sp,
                 color = ObsidianColors.TextSecondary
@@ -643,9 +745,11 @@ private fun VpnDashboardScreen(
     lastError: String?,
     routeMode: VpnRouteMode,
     autoFailover: Boolean,
+    turboFastMode: Boolean,
     onToggleConnect: () -> Unit,
     onRouteModeChange: (VpnRouteMode) -> Unit,
     onAutoFailoverChange: (Boolean) -> Unit,
+    onTurboFastModeChange: (Boolean) -> Unit,
     onGoToNodes: () -> Unit
 ) {
     val isActive = state == VpnState.CONNECTED
@@ -926,11 +1030,12 @@ private fun VpnDashboardScreen(
                         modifier = Modifier.size(36.dp)
                     )
                     Spacer(Modifier.height(4.dp))
+                    val s = LocalStrings.current
                     Text(
                         text = when (state) {
-                            VpnState.CONNECTED -> "CONNECTED"
-                            VpnState.ERROR -> "RETRY"
-                            else -> "CONNECT"
+                            VpnState.CONNECTED -> s.orbConnected
+                            VpnState.ERROR -> s.orbRetry
+                            else -> s.orbConnect
                         },
                         fontFamily = FontDisplay,
                         fontWeight = FontWeight.Bold,
@@ -941,13 +1046,14 @@ private fun VpnDashboardScreen(
                 }
             }
         }
+        val heroS = LocalStrings.current
         Text(
             text = when (state) {
-                VpnState.CONNECTED -> "VPN Connected"
-                VpnState.CONNECTING -> "Connecting…"
-                VpnState.RECONNECTING -> "Reconnecting…"
-                VpnState.ERROR -> "Tap to Retry"
-                VpnState.DISCONNECTED -> "Tap to Connect"
+                VpnState.CONNECTED -> heroS.heroConnected
+                VpnState.CONNECTING -> heroS.heroConnecting
+                VpnState.RECONNECTING -> heroS.heroReconnecting
+                VpnState.ERROR -> heroS.heroError
+                VpnState.DISCONNECTED -> heroS.heroDisconnected
             },
             fontFamily = FontDisplay,
             fontWeight = FontWeight.Bold,
@@ -1044,9 +1150,10 @@ private fun VpnDashboardScreen(
         Spacer(Modifier.height(14.dp))
 
         // Routing Mode Selector
+        val rs = LocalStrings.current
         ObsidianCard(modifier = Modifier.fillMaxWidth()) {
             Text(
-                "ROUTING ENGINE",
+                rs.routingEngine,
                 fontFamily = FontMono,
                 fontSize = 10.5.sp,
                 color = ObsidianColors.TextMuted
@@ -1069,14 +1176,14 @@ private fun VpnDashboardScreen(
                     ) {
                         Column(modifier = Modifier.padding(12.dp)) {
                             Text(
-                                mode.displayName,
+                                if (mode == VpnRouteMode.BYPASS_IRAN) rs.modeBypassIran else rs.modeGlobal,
                                 fontWeight = FontWeight.SemiBold,
                                 fontSize = 13.sp,
                                 color = if (selected) ObsidianColors.AccentTeal else ObsidianColors.TextPrimary
                             )
                             Spacer(Modifier.height(3.dp))
                             Text(
-                                if (mode == VpnRouteMode.BYPASS_IRAN) "Domestic direct" else "100% tunneled",
+                                if (mode == VpnRouteMode.BYPASS_IRAN) rs.modeBypassIranShort else rs.modeGlobalShort,
                                 fontSize = 11.sp,
                                 color = ObsidianColors.TextMuted
                             )
@@ -1086,7 +1193,7 @@ private fun VpnDashboardScreen(
             }
             Spacer(Modifier.height(8.dp))
             Text(
-                routeMode.subtitle,
+                if (routeMode == VpnRouteMode.BYPASS_IRAN) rs.modeBypassIranDesc else rs.modeGlobalDesc,
                 fontSize = 11.5.sp,
                 color = ObsidianColors.TextSecondary
             )
@@ -1094,7 +1201,7 @@ private fun VpnDashboardScreen(
 
         Spacer(Modifier.height(12.dp))
 
-        // Stability & Auto-Failover Toggle
+        // Stability, Auto-Failover & Opt-In Turbo Fast Mode
         ObsidianCard(modifier = Modifier.fillMaxWidth()) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1103,14 +1210,45 @@ private fun VpnDashboardScreen(
             ) {
                 Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
                     Text(
-                        "Auto-Failover & Self-Healing",
+                        rs.turboTitle,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 14.sp,
+                        color = if (turboFastMode) ObsidianColors.ChampagneGold else ObsidianColors.TextPrimary
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        rs.turboDesc,
+                        fontSize = 11.5.sp,
+                        color = ObsidianColors.TextSecondary
+                    )
+                }
+                Switch(
+                    checked = turboFastMode,
+                    onCheckedChange = onTurboFastModeChange,
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = Color(0xFF04140E),
+                        checkedTrackColor = ObsidianColors.ChampagneGold
+                    )
+                )
+            }
+            Spacer(Modifier.height(12.dp))
+            HorizontalDivider(thickness = 0.5.dp, color = Color(0x10FFFFFF))
+            Spacer(Modifier.height(12.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                    Text(
+                        rs.failoverTitle,
                         fontWeight = FontWeight.SemiBold,
                         fontSize = 14.sp,
                         color = ObsidianColors.TextPrimary
                     )
                     Spacer(Modifier.height(2.dp))
                     Text(
-                        "Battery-smart healing: skips probes when traffic flows & sleeps deeply when screen is off.",
+                        rs.failoverDesc,
                         fontSize = 11.5.sp,
                         color = ObsidianColors.TextSecondary
                     )
@@ -1125,6 +1263,16 @@ private fun VpnDashboardScreen(
                 )
             }
         }
+        Spacer(Modifier.height(16.dp))
+    }
+}
+
+private fun isPlaintextNode(node: ServerNode): Boolean {
+    return when (node.protocol) {
+        com.xgate.android.model.ProxyProtocol.VLESS,
+        com.xgate.android.model.ProxyProtocol.TROJAN -> node.security.equals("none", ignoreCase = true) || node.security.isBlank()
+        com.xgate.android.model.ProxyProtocol.VMESS -> node.security.equals("none", ignoreCase = true) && node.encryption.equals("none", ignoreCase = true)
+        com.xgate.android.model.ProxyProtocol.SHADOWSOCKS -> node.ssMethod.equals("none", ignoreCase = true) || node.ssMethod.equals("plain", ignoreCase = true)
     }
 }
 
@@ -1626,6 +1774,8 @@ private fun AppsSplitTunnelScreen(
 private fun LogsAndTuningScreen(
     mtu: Int,
     onMtuChange: (Int) -> Unit,
+    appLanguage: String,
+    onAppLanguageChange: (String) -> Unit,
     availableUpdate: AvailableUpdate?,
     isCheckingUpdate: Boolean,
     updateStatusNote: String?,
@@ -1636,7 +1786,26 @@ private fun LogsAndTuningScreen(
     onCopyLogs: () -> Unit
 ) {
     val ctx = LocalContext.current
+    val ls = LocalStrings.current
     Column(modifier = Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        ObsidianCard(modifier = Modifier.fillMaxWidth()) {
+            Text(ls.languageLabel, fontFamily = FontMono, fontSize = 10.5.sp, color = ObsidianColors.TextMuted)
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf("auto" to ls.langAuto, "en" to ls.langEn, "fa" to ls.langFa).forEach { (code, label) ->
+                    FilterChip(
+                        selected = appLanguage == code,
+                        onClick = { onAppLanguageChange(code) },
+                        label = { Text(label, fontFamily = FontUi, fontSize = 12.sp) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = ObsidianColors.AccentTeal.copy(alpha = 0.18f),
+                            selectedLabelColor = ObsidianColors.AccentTeal
+                        )
+                    )
+                }
+            }
+        }
+
         ObsidianCard(modifier = Modifier.fillMaxWidth()) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1644,7 +1813,7 @@ private fun LogsAndTuningScreen(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                    Text("APP VERSION & RULES", fontFamily = FontMono, fontSize = 10.5.sp, color = ObsidianColors.TextMuted)
+                    Text(ls.appVersionTitle, fontFamily = FontMono, fontSize = 10.5.sp, color = ObsidianColors.TextMuted)
                     Spacer(Modifier.height(4.dp))
                     Text(
                         "XGate v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE})",
@@ -1677,9 +1846,9 @@ private fun LogsAndTuningScreen(
                     ) {
                         Text(
                             when {
-                                isCheckingUpdate -> "Checking…"
-                                availableUpdate != null -> "Open Browser"
-                                else -> "Check Update"
+                                isCheckingUpdate -> ls.checkingUpdate
+                                availableUpdate != null -> ls.openBrowser
+                                else -> ls.checkUpdate
                             },
                             fontSize = 11.5.sp,
                             color = if (availableUpdate != null) ObsidianColors.AccentTeal else ObsidianColors.TextPrimary
@@ -1690,18 +1859,17 @@ private fun LogsAndTuningScreen(
                         border = BorderStroke(1.dp, ObsidianColors.BorderSubtle),
                         contentPadding = PaddingValues(horizontal = 9.dp, vertical = 6.dp)
                     ) {
-                        Text("Site", fontSize = 11.5.sp, color = ObsidianColors.TextSecondary)
+                        Text(ls.site, fontSize = 11.5.sp, color = ObsidianColors.TextSecondary)
                     }
                 }
             }
         }
 
         ObsidianCard(modifier = Modifier.fillMaxWidth()) {
-            val ctx = LocalContext.current
-            Text("HOME SCREEN WIDGETS", fontFamily = FontMono, fontSize = 10.5.sp, color = ObsidianColors.TextMuted)
+            Text(ls.widgetsTitle, fontFamily = FontMono, fontSize = 10.5.sp, color = ObsidianColors.TextMuted)
             Spacer(Modifier.height(4.dp))
             Text(
-                "Add 1-tap VPN controls to your home screen, or long-press the launcher icon / home screen.",
+                ls.widgetsDesc,
                 fontSize = 11.5.sp,
                 color = ObsidianColors.TextSecondary
             )
@@ -1712,20 +1880,20 @@ private fun LogsAndTuningScreen(
                     border = BorderStroke(1.dp, ObsidianColors.BorderSubtle),
                     modifier = Modifier.weight(1f)
                 ) {
-                    Text("Pin 2×1 Toggle", fontSize = 12.sp, color = ObsidianColors.TextPrimary)
+                    Text(ls.pinCompact, fontSize = 12.sp, color = ObsidianColors.TextPrimary)
                 }
                 OutlinedButton(
                     onClick = { requestPinWidget(ctx, XGateLargeWidgetProvider::class.java, "Dashboard (4×2)") },
                     border = BorderStroke(1.dp, ObsidianColors.AccentTeal.copy(alpha = 0.5f)),
                     modifier = Modifier.weight(1f)
                 ) {
-                    Text("Pin 4×2 Card", fontSize = 12.sp, color = ObsidianColors.AccentTeal)
+                    Text(ls.pinLarge, fontSize = 12.sp, color = ObsidianColors.AccentTeal)
                 }
             }
         }
 
         ObsidianCard(modifier = Modifier.fillMaxWidth()) {
-            Text("TUN MTU SIZE (EFFICIENCY)", fontFamily = FontMono, fontSize = 10.5.sp, color = ObsidianColors.TextMuted)
+            Text(ls.mtuTitle, fontFamily = FontMono, fontSize = 10.5.sp, color = ObsidianColors.TextMuted)
             Spacer(Modifier.height(8.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf(1280, 1380, 1400, 1500).forEach { v ->
@@ -1745,10 +1913,10 @@ private fun LogsAndTuningScreen(
 
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(onClick = onCopyLogs, border = BorderStroke(1.dp, ObsidianColors.BorderSubtle)) {
-                Text("Copy Logs", color = ObsidianColors.TextPrimary)
+                Text(ls.copyLogs, color = ObsidianColors.TextPrimary)
             }
             OutlinedButton(onClick = onClearLogs, border = BorderStroke(1.dp, ObsidianColors.BorderSubtle)) {
-                Text("Clear", color = ObsidianColors.TextSecondary)
+                Text(ls.clearLogs, color = ObsidianColors.TextSecondary)
             }
         }
 
@@ -1972,9 +2140,8 @@ private fun QuotaStatColumn(
 private fun ObsidianCard(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
     Surface(
         modifier = modifier,
-        shape = RoundedCornerShape(14.dp),
-        color = ObsidianColors.BgCard,
-        border = BorderStroke(0.5.dp, ObsidianColors.BorderSubtle)
+        shape = RoundedCornerShape(16.dp),
+        color = ObsidianColors.BgCard
     ) {
         Column(modifier = Modifier.padding(14.dp), content = content)
     }
