@@ -313,7 +313,7 @@ object XrayConfigBuilder {
                 ss.put("wsSettings", JSONObject().apply {
                     put("path", node.wsPath.ifBlank { "/" })
                     if (effectiveHttpHost.isNotBlank()) {
-                        put("headers", JSONObject().apply { put("Host", effectiveHttpHost) })
+                        put("host", effectiveHttpHost)
                     }
                 })
             }

@@ -160,7 +160,7 @@ class XGateCoreTest {
         val wsJson = JSONObject(XrayConfigBuilder.buildJson(wsNoHost, VpnRouteMode.GLOBAL))
         val wsHeader = wsJson.getJSONArray("outbounds").getJSONObject(0)
             .getJSONObject("streamSettings").getJSONObject("wsSettings")
-            .getJSONObject("headers").getString("Host")
+            .getString("host")
         assertEquals("cdn.example.org", wsHeader)
 
         // 2. Bare IP must NOT emit bogus Host header fallback
@@ -170,6 +170,7 @@ class XGateCoreTest {
         val wsIpSettings = JSONObject(XrayConfigBuilder.buildJson(wsIp, VpnRouteMode.GLOBAL))
             .getJSONArray("outbounds").getJSONObject(0)
             .getJSONObject("streamSettings").getJSONObject("wsSettings")
+        assertFalse(wsIpSettings.has("host"))
         assertFalse(wsIpSettings.has("headers"))
 
         // 3. Turbo Fast Mode allows QUIC UDP:443 instead of blocking it
@@ -188,6 +189,8 @@ class XGateCoreTest {
         assertFalse(SubscriptionParser.isSafeRedirect("https://a.example/sub", "http://b.example/sub", allowInsecureHttp = false))
         assertFalse(SubscriptionParser.isSafeRedirect("https://a.example/sub", "ftp://b.example/sub", allowInsecureHttp = false))
         assertTrue(SubscriptionParser.isSafeRedirect("https://a.example/sub", "https://b.example/sub", allowInsecureHttp = false))
+        assertFalse(com.xgate.android.core.SafeUpdateChecker.isSafeRedirect("https://api.github.com/a", "http://evil.example/a"))
+        assertTrue(com.xgate.android.core.SafeUpdateChecker.isSafeRedirect("https://api.github.com/a", "https://github.com/a"))
         assertEquals(5 * 1024 * 1024, SubscriptionParser.MAX_RESPONSE_BYTES)
         assertEquals(2_000, SubscriptionParser.MAX_NODES)
 
@@ -195,9 +198,49 @@ class XGateCoreTest {
         val fa = com.xgate.android.core.resolveUiStrings("fa")
         assertTrue(fa.isPersian)
         assertEquals("اتصال", fa.tabVpn)
+        assertEquals("تنظیم خودکار", fa.autoTune)
         val en = com.xgate.android.core.resolveUiStrings("en")
         assertFalse(en.isPersian)
         assertEquals("VPN", en.tabVpn)
+        assertEquals("Auto-Tune", en.autoTune)
+    }
+
+    @Test
+    fun sanitizeDisplayNameAndConnectionTunerAndNodeCap() {
+        val dirty = "Server\u0000\u0007\n\u202E Name  " + "A".repeat(200)
+        val clean = SubscriptionParser.sanitizeDisplayName(dirty)
+        assertFalse(clean.contains('\u0000'))
+        assertFalse(clean.contains('\u202E'))
+        assertFalse(clean.contains('\n'))
+        assertTrue(clean.length <= 128)
+
+        val persian = SubscriptionParser.sanitizeDisplayName("سرور تست ایران")
+        assertEquals("سرور تست ایران", persian)
+
+        val manyLines = (1..2100).joinToString("\n") {
+            "vless://00000000-0000-0000-0000-000000000000@198.51.100.1:${1000 + (it % 50000)}?security=tls#N$it"
+        }
+        assertEquals(SubscriptionParser.MAX_NODES, SubscriptionParser.parseSubscriptionText(manyLines).size)
+
+        assertEquals(1280, com.xgate.android.core.ConnectionTuner.sanitizeMtu(900))
+        assertEquals(1500, com.xgate.android.core.ConnectionTuner.sanitizeMtu(9000))
+        assertTrue(com.xgate.android.core.ConnectionTuner.isValidProbeHost("1.1.1.1"))
+        assertTrue(com.xgate.android.core.ConnectionTuner.isValidProbeHost("cdn.example.com"))
+        assertFalse(com.xgate.android.core.ConnectionTuner.isValidProbeHost("-c 1 1.1.1.1"))
+        assertFalse(com.xgate.android.core.ConnectionTuner.isValidProbeHost("1.1.1.1;id"))
+
+        val pingOut = """
+            64 bytes from 1.1.1.1: icmp_seq=1 ttl=56 time=40.0 ms
+            64 bytes from 1.1.1.1: icmp_seq=2 ttl=56 time=50.0 ms
+            2 packets transmitted, 2 received, 0% packet loss, time 1001ms
+        """.trimIndent()
+        val summary = com.xgate.android.core.ConnectionTuner.parsePingStats(pingOut)
+        assertEquals(45, summary.avgRttMs)
+        assertEquals(10, summary.jitterMs)
+        assertEquals(0, summary.packetLossPct)
+
+        assertFalse(com.xgate.android.core.ConnectionTuner.recommendProfile(1280, 300, 60, 15).first)
+        assertTrue(com.xgate.android.core.ConnectionTuner.recommendProfile(1460, 45, 5, 0).first)
     }
 
     @Test
@@ -226,5 +269,10 @@ class XGateCoreTest {
         assertFalse("REQUEST_INSTALL_PACKAGES forbidden", manifest.contains("REQUEST_INSTALL_PACKAGES"))
         assertFalse("QUERY_ALL_PACKAGES forbidden", manifest.contains("QUERY_ALL_PACKAGES"))
         assertFalse("Custom widget toggle action must not be in exported intent-filter", manifest.contains("ACTION_TOGGLE_VPN"))
+
+        // 4. SafeUpdateChecker hardening
+        val updSrc = File("src/main/java/com/xgate/android/core/SafeUpdateChecker.kt").readText()
+        assertTrue("SafeUpdateChecker must disable auto-redirects", updSrc.contains("followRedirects(false)"))
+        assertTrue("SafeUpdateChecker must bound manifest size", updSrc.contains("MAX_MANIFEST_BYTES"))
     }
 }

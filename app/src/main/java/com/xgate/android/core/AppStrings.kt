@@ -58,7 +58,16 @@ data class UiStrings(
     val widgetsDesc: String,
     val pinCompact: String,
     val pinLarge: String,
-    val noServer: String
+    val noServer: String,
+    val autoTune: String,
+    val autoTuning: String,
+    val resetDefault: String,
+    val resetDefaultDone: String,
+    val tuningTitle: String,
+    val tuningApplySafe: String,
+    val tuningApplyTurbo: String,
+    val tuningCaution: String,
+    val timeoutLabel: String
 )
 
 fun resolveUiStrings(prefLang: String = "auto"): UiStrings {
@@ -123,7 +132,16 @@ fun resolveUiStrings(prefLang: String = "auto"): UiStrings {
             widgetsDesc = "کنترل سریع VPN را به صفحه اصلی اضافه کنید.",
             pinCompact = "ویجت ۲×۱",
             pinLarge = "کارت ۴×۲",
-            noServer = "بدون سرور"
+            noServer = "بدون سرور",
+            autoTune = "تنظیم خودکار",
+            autoTuning = "در حال تست…",
+            resetDefault = "پیش‌فرض",
+            resetDefaultDone = "تنظیمات به حالت پیش‌فرض (MTU 1280 · امن) بازگشت",
+            tuningTitle = "نتیجه تست مسیر و MTU",
+            tuningApplySafe = "حالت امن",
+            tuningApplyTurbo = "توربو (با احتیاط)",
+            tuningCaution = "حالت توربو فقط برای سرعت است و برای کارهای حساس توصیه نمی‌شود.",
+            timeoutLabel = "تایم‌اوت"
         )
     } else {
         UiStrings(
@@ -181,7 +199,16 @@ fun resolveUiStrings(prefLang: String = "auto"): UiStrings {
             widgetsDesc = "Add 1-tap VPN controls to your home screen, or long-press the launcher icon / home screen.",
             pinCompact = "Pin 2×1 Toggle",
             pinLarge = "Pin 4×2 Card",
-            noServer = "Not Connected"
+            noServer = "Not Connected",
+            autoTune = "Auto-Tune",
+            autoTuning = "Tuning…",
+            resetDefault = "Default",
+            resetDefaultDone = "Reset to default (MTU 1280 · Safe Mode)",
+            tuningTitle = "Auto-Tune Results",
+            tuningApplySafe = "Apply Safe",
+            tuningApplyTurbo = "Apply Turbo",
+            tuningCaution = "Turbo prioritizes speed only — not recommended for sensitive use.",
+            timeoutLabel = "Timeout"
         )
     }
 }

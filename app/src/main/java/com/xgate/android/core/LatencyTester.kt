@@ -6,12 +6,16 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import libv2ray.Libv2ray
 import java.net.InetSocketAddress
 import java.net.Socket
 
 object LatencyTester {
+
+    private const val MAX_CONCURRENT_PROBES = 3
 
     suspend fun measureRealDelay(node: ServerNode): Int? = withContext(Dispatchers.IO) {
         // First try real Xray core outbound delay (TLS + proxy handshake + HTTP 204)
@@ -43,11 +47,19 @@ object LatencyTester {
         }.getOrNull()
     }
 
-    suspend fun pingAllNodes(nodes: List<ServerNode>): List<ServerNode> = coroutineScope {
+    suspend fun pingAllNodes(
+        nodes: List<ServerNode>,
+        onNodeTested: ((ServerNode) -> Unit)? = null
+    ): List<ServerNode> = coroutineScope {
+        val gate = Semaphore(MAX_CONCURRENT_PROBES)
         nodes.map { node ->
             async(Dispatchers.IO) {
-                val rtt = measureRealDelay(node)
-                node.copy(latencyMs = rtt)
+                gate.withPermit {
+                    val rtt = measureRealDelay(node)
+                    val updated = node.copy(latencyMs = rtt)
+                    onNodeTested?.invoke(updated)
+                    updated
+                }
             }
         }.awaitAll()
     }

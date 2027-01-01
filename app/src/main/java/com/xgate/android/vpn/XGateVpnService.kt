@@ -207,7 +207,7 @@ class XGateVpnService : VpnService() {
             stopCoreAndTunnelOnly()
 
             val turbo = prefs.turboFastMode
-            val mtu = if (turbo) maxOf(prefs.mtu, 1420) else prefs.mtu
+            val mtu = prefs.mtu
             val builder = Builder()
                 .setSession("XGate VPN")
                 .setMtu(mtu)
@@ -553,7 +553,7 @@ class XGateVpnService : VpnService() {
 
         try {
             val turbo = prefs.turboFastMode
-            val effectiveMtu = if (turbo) maxOf(prefs.mtu, 1420) else prefs.mtu
+            val effectiveMtu = prefs.mtu
             val xrayConfig = XrayConfigBuilder.buildJson(
                 node = node,
                 routeMode = currentRouteMode,

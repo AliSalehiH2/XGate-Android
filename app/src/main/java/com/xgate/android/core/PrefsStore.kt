@@ -66,6 +66,14 @@ class PrefsStore(context: Context) {
         get() = sp.getInt(KEY_MTU, 1280).coerceIn(1280, 1500)
         set(value) = sp.edit().putInt(KEY_MTU, value.coerceIn(1280, 1500)).apply()
 
+    fun resetTuningToDefault() {
+        sp.edit()
+            .putInt(KEY_MTU, ConnectionTuner.DEFAULT_MTU)
+            .putBoolean(KEY_TURBO_FAST_MODE, false)
+            .putBoolean(KEY_AUTO_FAILOVER, true)
+            .apply()
+    }
+
     var geoVersion: String
         get() = sp.getString(KEY_GEO_VERSION, "") ?: ""
         set(value) = sp.edit().putString(KEY_GEO_VERSION, value).apply()

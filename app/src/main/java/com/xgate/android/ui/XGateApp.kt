@@ -61,9 +61,12 @@ import androidx.compose.ui.unit.sp
 import com.xgate.android.BuildConfig
 import com.xgate.android.R
 import com.xgate.android.core.AvailableUpdate
+import com.xgate.android.core.ConnectionTuner
 import com.xgate.android.core.LatencyTester
 import com.xgate.android.core.LocalStrings
 import com.xgate.android.core.MergedNodeEntry
+import com.xgate.android.core.MtuProbeResult
+import com.xgate.android.core.NetworkTuneReport
 import com.xgate.android.core.PrefsStore
 import com.xgate.android.core.SafeUpdateChecker
 import com.xgate.android.core.SubscriptionParser
@@ -125,10 +128,92 @@ fun XGateApp(
     var isSyncing by remember { mutableStateOf(false) }
     var isAddingSource by remember { mutableStateOf(false) }
     var isPinging by remember { mutableStateOf(false) }
+    var pendingPingIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var timedOutIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var isTuning by remember { mutableStateOf(false) }
+    var tuningStage by remember { mutableStateOf("") }
+    var tuningMtuResults by remember { mutableStateOf<List<MtuProbeResult>>(emptyList()) }
+    var pendingTuneReport by remember { mutableStateOf<NetworkTuneReport?>(null) }
     var syncError by remember { mutableStateOf<String?>(null) }
     var availableUpdate by remember { mutableStateOf<AvailableUpdate?>(null) }
     var isCheckingUpdate by remember { mutableStateOf(false) }
     var updateStatusNote by remember { mutableStateOf<String?>(null) }
+
+    fun applySingleNodeLatency(tested: ServerNode) {
+        pendingPingIds = pendingPingIds - tested.id
+        timedOutIds = if (tested.latencyMs == null) timedOutIds + tested.id else timedOutIds - tested.id
+        subscription?.let { s ->
+            if (s.nodes.any { it.id == tested.id }) {
+                subscription = s.copy(nodes = s.nodes.map { if (it.id == tested.id) tested else it })
+            }
+        }
+        if (extraSubscriptions.isNotEmpty()) {
+            extraSubscriptions = extraSubscriptions.map { s ->
+                if (s.nodes.any { it.id == tested.id }) {
+                    s.copy(nodes = s.nodes.map { if (it.id == tested.id) tested else it })
+                } else s
+            }
+        }
+        if (customNodes.any { it.id == tested.id }) {
+            customNodes = customNodes.map { if (it.id == tested.id) tested else it }
+        }
+    }
+
+    fun persistCurrentNodeLists() {
+        subscription?.let { prefs.saveSubscription(it) }
+        if (extraSubscriptions.isNotEmpty()) prefs.saveExtraSubscriptions(extraSubscriptions)
+        if (customNodes.isNotEmpty()) prefs.saveCustomNodes(customNodes)
+    }
+
+    fun resetTuningDefaults() {
+        prefs.resetTuningToDefault()
+        mtu = ConnectionTuner.DEFAULT_MTU
+        turboFastMode = false
+        autoFailover = true
+        tuningStage = ""
+        tuningMtuResults = emptyList()
+        pendingTuneReport = null
+        Toast.makeText(context, strings.resetDefaultDone, Toast.LENGTH_SHORT).show()
+        if (telemetry.state == VpnState.CONNECTED) {
+            XGateVpnService.reloadActive(context, selectedNodeId)
+        }
+    }
+
+    fun startAutoTune() {
+        if (isTuning) return
+        val allNodes = mergedNodes.map { it.node }
+        val activeHost = mergedNodes.firstOrNull { it.node.id == selectedNodeId }?.node?.host
+            ?: allNodes.firstOrNull()?.host
+            ?: "1.1.1.1"
+        scope.launch {
+            isTuning = true
+            isPinging = allNodes.isNotEmpty()
+            pendingPingIds = allNodes.map { it.id }.toSet()
+            timedOutIds = emptySet()
+            tuningStage = "Starting Path MTU probe..."
+            tuningMtuResults = emptyList()
+            val report = runCatching {
+                ConnectionTuner.runAutoTune(
+                    nodes = allNodes,
+                    preferredHost = activeHost,
+                    onStage = { st -> scope.launch { tuningStage = st } },
+                    onMtuResult = { r -> scope.launch { tuningMtuResults = tuningMtuResults + r } },
+                    onNodeTested = { tested -> scope.launch { applySingleNodeLatency(tested) } }
+                )
+            }.onFailure { err ->
+                tuningStage = "Tune error: ${err.message}"
+                Toast.makeText(context, "Auto-Tune failed: ${err.message}", Toast.LENGTH_SHORT).show()
+            }.getOrNull()
+            persistCurrentNodeLists()
+            pendingPingIds = emptySet()
+            isPinging = false
+            isTuning = false
+            if (report != null) {
+                tuningStage = "Done • Best MTU ${report.bestMtu}"
+                pendingTuneReport = report
+            }
+        }
+    }
 
     fun openUrlInBrowser(url: String) {
         if (!url.startsWith("https://", ignoreCase = true)) return
@@ -395,6 +480,12 @@ fun XGateApp(
                             }
                         }
                     },
+                    mtu = mtu,
+                    isTuning = isTuning,
+                    tuningStage = tuningStage,
+                    tuningMtuResults = tuningMtuResults,
+                    onAutoTune = { startAutoTune() },
+                    onResetDefault = { resetTuningDefaults() },
                     onGoToNodes = { currentTab = XGateTab.NODES }
                 )
 
@@ -408,6 +499,8 @@ fun XGateApp(
                     isSyncing = isSyncing,
                     isAddingSource = isAddingSource,
                     isPinging = isPinging,
+                    pendingPingIds = pendingPingIds,
+                    timedOutIds = timedOutIds,
                     syncError = syncError,
                     onPasteAndSync = {
                         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -540,27 +633,16 @@ fun XGateApp(
                     },
                     onPingAll = {
                         val allNodes = mergedNodes.map { it.node }
-                        if (allNodes.isEmpty()) return@NodesScreen
+                        if (allNodes.isEmpty() || isPinging) return@NodesScreen
                         scope.launch {
                             isPinging = true
-                            val testedMap = LatencyTester.pingAllNodes(allNodes).associateBy { it.id }
-                            subscription?.let { s ->
-                                val upd = s.copy(nodes = s.nodes.map { testedMap[it.id] ?: it })
-                                prefs.saveSubscription(upd)
-                                subscription = upd
+                            pendingPingIds = allNodes.map { it.id }.toSet()
+                            timedOutIds = emptySet()
+                            LatencyTester.pingAllNodes(allNodes) { tested ->
+                                scope.launch { applySingleNodeLatency(tested) }
                             }
-                            if (extraSubscriptions.isNotEmpty()) {
-                                val updExtras = extraSubscriptions.map { s ->
-                                    s.copy(nodes = s.nodes.map { testedMap[it.id] ?: it })
-                                }
-                                prefs.saveExtraSubscriptions(updExtras)
-                                extraSubscriptions = updExtras
-                            }
-                            if (customNodes.isNotEmpty()) {
-                                val updCustom = customNodes.map { testedMap[it.id] ?: it }
-                                prefs.saveCustomNodes(updCustom)
-                                customNodes = updCustom
-                            }
+                            persistCurrentNodeLists()
+                            pendingPingIds = emptySet()
                             isPinging = false
                         }
                     },
@@ -603,6 +685,11 @@ fun XGateApp(
                         mtu = v
                         prefs.mtu = v
                     },
+                    isTuning = isTuning,
+                    tuningStage = tuningStage,
+                    tuningMtuResults = tuningMtuResults,
+                    onAutoTune = { startAutoTune() },
+                    onResetDefault = { resetTuningDefaults() },
                     appLanguage = appLanguage,
                     onAppLanguageChange = { lang ->
                         appLanguage = lang
@@ -639,6 +726,10 @@ fun XGateApp(
                     pendingTurboConfirm = false
                     turboFastMode = true
                     prefs.turboFastMode = true
+                    if (mtu == ConnectionTuner.DEFAULT_MTU) {
+                        mtu = ConnectionTuner.TURBO_DEFAULT_MTU
+                        prefs.mtu = mtu
+                    }
                     if (telemetry.state == VpnState.CONNECTED) {
                         XGateVpnService.reloadActive(context, selectedNode?.id)
                     }
@@ -649,6 +740,78 @@ fun XGateApp(
             dismissButton = {
                 TextButton(onClick = { pendingTurboConfirm = false }) {
                     Text(strings.turboStayStandard, color = ObsidianColors.TextSecondary)
+                }
+            }
+        )
+    }
+
+    pendingTuneReport?.let { report ->
+        AlertDialog(
+            onDismissRequest = { pendingTuneReport = null },
+            containerColor = ObsidianColors.BgCard,
+            titleContentColor = ObsidianColors.TextPrimary,
+            textContentColor = ObsidianColors.TextSecondary,
+            title = { Text(strings.tuningTitle, fontWeight = FontWeight.SemiBold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Best Path MTU: ${report.bestMtu}  •  RTT: ${report.avgRttMs?.let { "$it ms" } ?: "--"}  •  Jitter: ${report.jitterMs?.let { "$it ms" } ?: "--"}  •  Loss: ${report.packetLossPct}%",
+                        fontFamily = FontMono,
+                        fontSize = 11.5.sp,
+                        color = ObsidianColors.TextPrimary
+                    )
+                    if (report.bestNode != null) {
+                        Text(
+                            "Fastest server: ${report.bestNode.name} (${report.bestNode.latencyMs ?: "--"} ms)",
+                            fontSize = 12.sp,
+                            color = ObsidianColors.AccentTeal
+                        )
+                    }
+                    Text(report.recommendationReason, fontSize = 12.sp, color = ObsidianColors.TextSecondary)
+                    Text(strings.tuningCaution, fontSize = 11.sp, color = ObsidianColors.StatusAmber)
+                }
+            },
+            confirmButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(onClick = {
+                        mtu = report.bestMtu
+                        prefs.mtu = report.bestMtu
+                        turboFastMode = true
+                        prefs.turboFastMode = true
+                        report.bestNode?.let { best ->
+                            selectedNodeId = best.id
+                            prefs.selectedNodeId = best.id
+                        }
+                        pendingTuneReport = null
+                        XGateWidgetUpdater.updateAll(context)
+                        if (telemetry.state == VpnState.CONNECTED) {
+                            XGateVpnService.reloadActive(context, selectedNodeId)
+                        }
+                    }) {
+                        Text(strings.tuningApplyTurbo, color = ObsidianColors.ChampagneGold)
+                    }
+                    TextButton(onClick = {
+                        mtu = report.bestMtu
+                        prefs.mtu = report.bestMtu
+                        turboFastMode = false
+                        prefs.turboFastMode = false
+                        report.bestNode?.let { best ->
+                            selectedNodeId = best.id
+                            prefs.selectedNodeId = best.id
+                        }
+                        pendingTuneReport = null
+                        XGateWidgetUpdater.updateAll(context)
+                        if (telemetry.state == VpnState.CONNECTED) {
+                            XGateVpnService.reloadActive(context, selectedNodeId)
+                        }
+                    }) {
+                        Text(strings.tuningApplySafe, color = ObsidianColors.AccentTeal)
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingTuneReport = null }) {
+                    Text(strings.unencryptedCancel, color = ObsidianColors.TextSecondary)
                 }
             }
         )
@@ -750,6 +913,12 @@ private fun VpnDashboardScreen(
     onRouteModeChange: (VpnRouteMode) -> Unit,
     onAutoFailoverChange: (Boolean) -> Unit,
     onTurboFastModeChange: (Boolean) -> Unit,
+    mtu: Int,
+    isTuning: Boolean,
+    tuningStage: String,
+    tuningMtuResults: List<MtuProbeResult>,
+    onAutoTune: () -> Unit,
+    onResetDefault: () -> Unit,
     onGoToNodes: () -> Unit
 ) {
     val isActive = state == VpnState.CONNECTED
@@ -772,13 +941,21 @@ private fun VpnDashboardScreen(
     val astrolabeAlpha by animateFloatAsState(
         targetValue = when {
             isBusy -> 0.78f
-            isActive -> 0.16f
+            isActive -> 0.20f
             else -> 0f
         },
         animationSpec = tween(420),
         label = "astrolabeAlpha"
     )
-    val shamsaAlpha by animateFloatAsState(if (isBusy) 0.84f else 0f, tween(360), label = "shamsaAlpha")
+    val shamsaAlpha by animateFloatAsState(
+        targetValue = when {
+            isBusy -> 0.84f
+            isActive -> 0.24f
+            else -> 0f
+        },
+        animationSpec = tween(360),
+        label = "shamsaAlpha"
+    )
     val lionAlpha by animateFloatAsState(if (isBusy) 0.96f else 0f, tween(340), label = "lionAlpha")
     val iconAlpha by animateFloatAsState(if (isBusy) 0f else 1f, tween(220), label = "iconAlpha")
     val innerShineAlpha by animateFloatAsState(if (isBusy) 0.48f else 0f, tween(360), label = "innerShineAlpha")
@@ -799,16 +976,16 @@ private fun VpnDashboardScreen(
         animationSpec = infiniteRepeatable(tween(1550, easing = LinearEasing)),
         label = "swordAngle"
     ) else remember { mutableFloatStateOf(0f) }
-    val astrolabeAngle by if (isBusy) inf.animateFloat(
+    val astrolabeAngle by if (isBusy || isActive) inf.animateFloat(
         initialValue = 0f,
         targetValue = 360f,
-        animationSpec = infiniteRepeatable(tween(26000, easing = LinearEasing)),
+        animationSpec = infiniteRepeatable(tween(if (isBusy) 26000 else 80000, easing = LinearEasing)),
         label = "astrolabeAngle"
     ) else remember { mutableFloatStateOf(0f) }
-    val shamsaAngle by if (isBusy) inf.animateFloat(
+    val shamsaAngle by if (isBusy || isActive) inf.animateFloat(
         initialValue = 360f,
         targetValue = 0f,
-        animationSpec = infiniteRepeatable(tween(18000, easing = LinearEasing)),
+        animationSpec = infiniteRepeatable(tween(if (isBusy) 18000 else 60000, easing = LinearEasing)),
         label = "shamsaAngle"
     ) else remember { mutableFloatStateOf(0f) }
     val pulseScale by if (isBusy) inf.animateFloat(
@@ -1149,15 +1326,48 @@ private fun VpnDashboardScreen(
 
         Spacer(Modifier.height(14.dp))
 
-        // Routing Mode Selector
+        // Routing Mode Selector + Auto-Tune / Default quick actions
         val rs = LocalStrings.current
         ObsidianCard(modifier = Modifier.fillMaxWidth()) {
-            Text(
-                rs.routingEngine,
-                fontFamily = FontMono,
-                fontSize = 10.5.sp,
-                color = ObsidianColors.TextMuted
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    "${rs.routingEngine} • MTU $mtu",
+                    fontFamily = FontMono,
+                    fontSize = 10.5.sp,
+                    color = ObsidianColors.TextMuted
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        if (isTuning) rs.autoTuning else rs.autoTune,
+                        fontFamily = FontMono,
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = ObsidianColors.AccentTeal,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable(enabled = !isTuning, onClick = onAutoTune)
+                            .padding(horizontal = 6.dp, vertical = 3.dp)
+                    )
+                    Text(
+                        rs.resetDefault,
+                        fontFamily = FontMono,
+                        fontSize = 10.5.sp,
+                        color = ObsidianColors.TextSecondary,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable(enabled = !isTuning, onClick = onResetDefault)
+                            .padding(horizontal = 6.dp, vertical = 3.dp)
+                    )
+                }
+            }
+            if (isTuning || tuningMtuResults.isNotEmpty()) {
+                Spacer(Modifier.height(8.dp))
+                MtuProbeProgressStrip(stage = tuningStage, results = tuningMtuResults)
+            }
             Spacer(Modifier.height(10.dp))
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 VpnRouteMode.entries.forEach { mode ->
@@ -1287,6 +1497,8 @@ private fun NodesScreen(
     isSyncing: Boolean,
     isAddingSource: Boolean,
     isPinging: Boolean,
+    pendingPingIds: Set<String>,
+    timedOutIds: Set<String>,
     syncError: String?,
     onPasteAndSync: () -> Unit,
     onSync: () -> Unit,
@@ -1596,10 +1808,12 @@ private fun NodesScreen(
                     }
 
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        if (node.latencyMs != null) {
-                            LatencyBadge(node.latencyMs)
-                        } else {
-                            Text("--", fontFamily = FontMono, fontSize = 12.sp, color = ObsidianColors.TextMuted)
+                        val ls = LocalStrings.current
+                        when {
+                            node.id in pendingPingIds -> Text("…", fontFamily = FontMono, fontSize = 12.sp, color = ObsidianColors.StatusAmber)
+                            node.latencyMs != null -> LatencyBadge(node.latencyMs)
+                            node.id in timedOutIds -> Text(ls.timeoutLabel, fontFamily = FontMono, fontSize = 11.sp, color = ObsidianColors.StatusRed)
+                            else -> Text("--", fontFamily = FontMono, fontSize = 12.sp, color = ObsidianColors.TextMuted)
                         }
                         if (entry.isCustom) {
                             IconButton(
@@ -1774,6 +1988,11 @@ private fun AppsSplitTunnelScreen(
 private fun LogsAndTuningScreen(
     mtu: Int,
     onMtuChange: (Int) -> Unit,
+    isTuning: Boolean,
+    tuningStage: String,
+    tuningMtuResults: List<MtuProbeResult>,
+    onAutoTune: () -> Unit,
+    onResetDefault: () -> Unit,
     appLanguage: String,
     onAppLanguageChange: (String) -> Unit,
     availableUpdate: AvailableUpdate?,
@@ -1787,7 +2006,13 @@ private fun LogsAndTuningScreen(
 ) {
     val ctx = LocalContext.current
     val ls = LocalStrings.current
-    Column(modifier = Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
         ObsidianCard(modifier = Modifier.fillMaxWidth()) {
             Text(ls.languageLabel, fontFamily = FontMono, fontSize = 10.5.sp, color = ObsidianColors.TextMuted)
             Spacer(Modifier.height(8.dp))
@@ -1896,7 +2121,7 @@ private fun LogsAndTuningScreen(
             Text(ls.mtuTitle, fontFamily = FontMono, fontSize = 10.5.sp, color = ObsidianColors.TextMuted)
             Spacer(Modifier.height(8.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf(1280, 1380, 1400, 1500).forEach { v ->
+                listOf(1280, 1360, 1420, 1500).forEach { v ->
                     val sel = mtu == v
                     FilterChip(
                         selected = sel,
@@ -1908,6 +2133,36 @@ private fun LogsAndTuningScreen(
                         )
                     )
                 }
+            }
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                Button(
+                    onClick = onAutoTune,
+                    enabled = !isTuning,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = ObsidianColors.AccentTeal,
+                        contentColor = Color(0xFF04140E)
+                    ),
+                    modifier = Modifier.weight(1.3f)
+                ) {
+                    if (isTuning) {
+                        CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = Color(0xFF04140E))
+                        Spacer(Modifier.width(6.dp))
+                    }
+                    Text(if (isTuning) ls.autoTuning else ls.autoTune, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                }
+                OutlinedButton(
+                    onClick = onResetDefault,
+                    enabled = !isTuning,
+                    border = BorderStroke(1.dp, ObsidianColors.BorderSubtle),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text(ls.resetDefault, fontSize = 12.sp, color = ObsidianColors.TextPrimary)
+                }
+            }
+            if (isTuning || tuningMtuResults.isNotEmpty()) {
+                Spacer(Modifier.height(8.dp))
+                MtuProbeProgressStrip(stage = tuningStage, results = tuningMtuResults)
             }
         }
 
@@ -1921,7 +2176,7 @@ private fun LogsAndTuningScreen(
         }
 
         Surface(
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier.fillMaxWidth().height(280.dp),
             shape = RoundedCornerShape(12.dp),
             color = Color(0xFF07080A),
             border = BorderStroke(0.5.dp, ObsidianColors.BorderSubtle)
@@ -1939,6 +2194,42 @@ private fun LogsAndTuningScreen(
                             else -> ObsidianColors.TextSecondary
                         }
                     )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MtuProbeProgressStrip(stage: String, results: List<MtuProbeResult>) {
+    Surface(
+        color = ObsidianColors.BgElevated,
+        shape = RoundedCornerShape(10.dp),
+        border = BorderStroke(0.5.dp, ObsidianColors.AccentTeal.copy(alpha = 0.25f)),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (stage.isNotBlank()) {
+                Text(stage, fontFamily = FontMono, fontSize = 10.5.sp, color = ObsidianColors.AccentTeal)
+            }
+            if (results.isNotEmpty()) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                    results.forEach { r ->
+                        val c = if (r.success) ObsidianColors.StatusGreen else ObsidianColors.StatusRed
+                        Surface(
+                            color = c.copy(alpha = 0.14f),
+                            shape = RoundedCornerShape(5.dp),
+                            border = BorderStroke(0.5.dp, c.copy(alpha = 0.45f))
+                        ) {
+                            Text(
+                                "${r.mtu} ${if (r.success) "✓" else "✗"}",
+                                fontFamily = FontMono,
+                                fontSize = 9.5.sp,
+                                color = c,
+                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
                 }
             }
         }

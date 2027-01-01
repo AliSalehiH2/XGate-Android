@@ -53,7 +53,7 @@ object SubscriptionParser {
         for (hop in 0..MAX_REDIRECTS) {
             val req = Request.Builder()
                 .url(currentUrl)
-                .header("User-Agent", "XGate-Android/1.6.4")
+                .header("User-Agent", "XGate-Android/1.7.0")
                 .get()
                 .build()
 
@@ -118,14 +118,29 @@ object SubscriptionParser {
         throw IllegalStateException("Subscription server returned too many redirects.")
     }
 
+    fun sanitizeDisplayName(raw: String, maxLen: Int = 128): String {
+        val cleaned = buildString(raw.length.coerceAtMost(maxLen * 2)) {
+            for (ch in raw) {
+                if (ch == '\r' || ch == '\n' || ch == '\t') {
+                    append(' ')
+                } else if (ch.isISOControl() || ch in '\u202A'..'\u202E' || ch in '\u2066'..'\u2069') {
+                    continue
+                } else {
+                    append(ch)
+                }
+            }
+        }.trim().replace(Regex("\\s{2,}"), " ")
+        return if (cleaned.length > maxLen) cleaned.take(maxLen).trimEnd() else cleaned
+    }
+
     private fun parseProfileTitle(raw: String?): String {
         val t = raw?.trim().orEmpty()
         if (t.isBlank()) return ""
         if (t.startsWith("base64:", ignoreCase = true)) {
             val decoded = tryDecodeBase64(t.substring("base64:".length))
-            if (!decoded.isNullOrBlank()) return decoded.trim()
+            if (!decoded.isNullOrBlank()) return sanitizeDisplayName(decoded)
         }
-        return t
+        return sanitizeDisplayName(t)
     }
 
     private fun parseUserInfo(header: String): Map<String, Long> {
@@ -151,10 +166,17 @@ object SubscriptionParser {
                 text = decoded
             }
         }
-        return text.split('\r', '\n')
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
-            .mapNotNull { tryParseUri(it) }
+        val out = ArrayList<ServerNode>()
+        for (line in text.lineSequence()) {
+            val trimmed = line.trim()
+            if (trimmed.isEmpty()) continue
+            val parsed = tryParseUri(trimmed)
+            if (parsed != null) {
+                out.add(parsed)
+                if (out.size >= MAX_NODES) break
+            }
+        }
+        return out
     }
 
     fun tryParseUri(line: String): ServerNode? {
@@ -198,7 +220,7 @@ object SubscriptionParser {
         val port = explicitPort ?: if (uri.port > 0) uri.port else 443
         if (!isValidPort(port)) return null
         val q = parseQuery(uri.rawQuery)
-        val remark = unescape(uri.rawFragment).ifBlank { "$host:$port" }
+        val remark = sanitizeDisplayName(unescape(uri.rawFragment)).ifBlank { "$host:$port" }
         val userInfo = unescape(uri.rawUserInfo)
 
         return ServerNode(
@@ -271,7 +293,7 @@ object SubscriptionParser {
 
         return ServerNode(
             id = stableId(raw),
-            name = remark.ifBlank { "$host:$port" },
+            name = sanitizeDisplayName(remark).ifBlank { "$host:$port" },
             protocol = ProxyProtocol.SHADOWSOCKS,
             host = host,
             port = port,
@@ -293,7 +315,7 @@ object SubscriptionParser {
         val port = explicitPort ?: if (uri.port > 0) uri.port else 443
         if (!isValidPort(port)) return null
         val q = parseQuery(uri.rawQuery)
-        val remark = unescape(uri.rawFragment).ifBlank { "$host:$port" }
+        val remark = sanitizeDisplayName(unescape(uri.rawFragment)).ifBlank { "$host:$port" }
 
         return ServerNode(
             id = stableId(raw),
@@ -329,7 +351,7 @@ object SubscriptionParser {
             val aid = r.opt("aid")?.toString()?.toIntOrNull() ?: 0
             ServerNode(
                 id = stableId(raw),
-                name = r.optString("ps", "$host:$port").ifBlank { "$host:$port" },
+                name = sanitizeDisplayName(r.optString("ps", "$host:$port")).ifBlank { "$host:$port" },
                 protocol = ProxyProtocol.VMESS,
                 host = host,
                 port = port,
